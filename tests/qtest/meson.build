@@ -193,6 +193,7 @@ qtests_ppc = \
   (config_all_devices.has_key('CONFIG_MAC_NEWWORLD') ? ['openpic-macio-test'] : []) +        \
   (config_all_devices.has_key('CONFIG_PPC_MAC_GPU') ? ['ppc-mac-gpu-scanout-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SCREAMER') ? ['screamer-test'] : []) +                 \
+  (config_all_accel.has_key('CONFIG_TCG') ? ['ppc-bat-test'] : []) +                               \
   ['boot-order-test']
 
 qtests_ppc64 = \
