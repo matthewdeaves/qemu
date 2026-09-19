@@ -131,9 +131,57 @@ static void test_reset(void)
     qtest_quit(qts);
 }
 
+/*
+ * Invalidating a 4 MiB BAT must drop the translations of the whole block, not
+ * only of the first 128 KiB.
+ */
+static void test_invalidate_large(void)
+{
+    static const uint32_t code[] = {
+        LI(4, RESULT),
+        LIS(8, 0x0070),                 /* physical 7 MiB */
+        LI(7, 0x1111),
+        STW(7, 0, 8),
+        LIS(3, 0x0010),
+        MTSPR(SPR_SDR1, 3),             /* an empty hash table */
+        LI(3, 2), MTSPR(SPR_DBAT0L, 3),
+        LI(3, 3), MTSPR(SPR_DBAT0U, 3), /* identity, 128 KiB */
+        LIS(3, 0x0040), ORI(3, 3, 2), MTSPR(SPR_DBAT1L, 3),
+        LIS(3, 0x4000), ORI(3, 3, 0x7f), MTSPR(SPR_DBAT1U, 3),
+        MFMSR(11), ORI(11, 11, 0x10), MTMSR(11), ISYNC,
+
+        LIS(8, 0x4030),                 /* 3 MiB into the block */
+        LWZ(7, 0, 8),
+        STW(7, 4, 4),
+
+        LI(7, 0), MTSPR(SPR_DBAT1U, 7), ISYNC,
+        LI(10, 0),
+        LWZ(7, 0, 8),                   /* must now fault */
+        STW(7, 8, 4),
+        STW(10, 12, 4),
+        LIS(6, MAGIC >> 16),
+        SYNC,
+        STW(6, 0, 4),
+        BSELF,
+    };
+    static const uint32_t dsi[] = {     /* note it and skip the access */
+        MFSPR(9, SPR_SRR0), ADDI(9, 9, 4), MTSPR(SPR_SRR0, 9),
+        LI(10, 1),
+        RFI,
+    };
+    QTestState *qts = start(code, ARRAY_SIZE(code), dsi, ARRAY_SIZE(dsi));
+
+    wait_for(qts, RESULT, MAGIC);
+    g_assert_cmphex(qtest_readl(qts, RESULT + 4), ==, 0x1111);
+    g_assert_cmphex(qtest_readl(qts, RESULT + 12), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, RESULT + 8), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("ppc-bat/reset", test_reset);
+    qtest_add_func("ppc-bat/invalidate-large", test_invalidate_large);
     return g_test_run();
 }
