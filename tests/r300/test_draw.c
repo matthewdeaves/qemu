@@ -38,6 +38,98 @@ static void short_packets(void)
     assert(r300_msaa_offset(0, 0, 3, 64, 4, 0) == ~0u);
 }
 
+/*
+ * The same draw shaded on the GPU: the shader text must name only the four
+ * colours and only scalars the vertex has.
+ */
+static void shader_names(R300State *st, const uint32_t *pkt3)
+{
+    R300Arrays arr = { 0 };
+    R300DrawPacket p;
+    const char *err;
+
+    st->gpu_vs = true;
+    assert(r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err));
+    assert(p.vs_msl && !strstr(p.vs_msl, "col4") && !strstr(p.vs_msl, "o-1") &&
+           !strstr(p.vs_msl, "o255"));
+    r300_draw_free(&p);
+    st->gpu_vs = false;
+}
+
+/*
+ * RS_IP selectors and vertex layouts the guest can ask for beyond what a
+ * vertex has: they give zero, and nothing past an array is touched.
+ */
+static void selectors(R300State *st, const uint32_t *pkt3)
+{
+    R300Arrays arr = { 0 };
+    R300DrawPacket p;
+    const char *err;
+    uint32_t fmt1 = r300_reg(st, 0x2094), nscal = 0;
+
+    for (int t = 0; t < 8; t++) {
+        nscal += (fmt1 >> (3 * t)) & 7;
+    }
+    assert(nscal && nscal < 63);
+    /*
+     * Texture pointer at the first scalar that is not there, every component
+     * taking pointer + 0; colour pointer 4, format RGBA.
+     */
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x4310 + 4 * i, nscal | (4u << 6));
+    }
+    shader_names(st, pkt3);
+    assert(r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err));
+    for (unsigned i = 0; i < p.num_verts; i++) {
+        for (int c = 0; c < 4; c++) {
+            assert(p.verts[i].v[0][c] == 0 && p.verts[i].v[1][c] == 0);
+        }
+    }
+    r300_draw_free(&p);
+    /* Component selector 4 is the constant zero, not a fifth scalar. */
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x4310 + 4 * i, (04444u << 13) | (4u << 6));
+    }
+    shader_names(st, pkt3);
+    assert(r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err));
+    for (unsigned i = 0; i < p.num_verts; i++) {
+        for (int c = 0; c < 4; c++) {
+            assert(p.verts[i].v[0][c] == 0 && p.verts[i].v[1][c] == 0);
+        }
+    }
+    r300_draw_free(&p);
+    /*
+     * A point sprite gives (s, t) past the vertex's scalars, then 0 and 1:
+     * the third of them is not a third coordinate.
+     */
+    uint32_t points[49];
+    memcpy(points, pkt3, sizeof(points));
+    points[0] = 0x00040031;
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x4310 + 4 * i, nscal | (03210u << 13));
+    }
+    assert(r300_draw_build(st, &arr, 0x35, points, 49, no_read, NULL, &p, &err));
+    assert(p.num_verts && p.verts[0].v[0][2] == 0 && p.verts[0].v[0][3] == 1);
+    r300_draw_free(&p);
+    /* Fog from W (GB_SELECT 4) is not a fifth colour. */
+    r300_state_write(st, 0x4BC0, 1);
+    r300_state_write(st, 0x401C, 4);
+    shader_names(st, pkt3);
+    assert(r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err));
+    r300_draw_free(&p);
+    /* PSC swizzle 4, likewise, for every input. */
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x21E0 + 4 * i, 0xF924F924);
+    }
+    assert(r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err));
+    r300_draw_free(&p);
+    /* Eight sets of seven scalars: only the 32 there is room for. */
+    r300_state_write(st, 0x2094, 0xFFFFFF);
+    if (r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err)) {
+        r300_draw_free(&p);
+    }
+}
+
 int main(void)
 {
     static R300State st;
@@ -107,6 +199,7 @@ int main(void)
         assert(p.uniforms.out_sel[c] == out_sel[c]);
     }
     assert(p.uniforms.tex_info[0][1] == 1 && p.uniforms.rt_swap32 == 1);
+    selectors(&st, pkt3);
     printf("Quartz Extreme quad: PASS\n");
     r300_draw_free(&p);
     return 0;
