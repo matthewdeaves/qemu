@@ -473,6 +473,11 @@ static void screamer_control_write(ScreamerState *s, uint32_t val)
 
 static void screamer_codec_write(ScreamerState *s, hwaddr addr, uint64_t val)
 {
+    /* Register 3 is not a register (Apple: kInvalidRegNumber = 3). */
+    if (addr == 3 || addr >= ARRAY_SIZE(s->codec_ctrl_regs)) {
+        return;
+    }
+
     //SCREAMER_DPRINTF("%s: addr " HWADDR_PRIx " val %" PRIx64 "\n", __func__, addr, val);
 
     switch (addr) {
@@ -509,8 +514,15 @@ static uint64_t screamer_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case CODEC_STAT_REG:
         if (s->codec_ctrl_regs[7] & 1) {
-            /* Read back mode */
-            val = s->codec_ctrl_regs[(s->codec_ctrl_regs[7] >> 1) & 0xe];
+            /*
+             * Read-back mode.  Register 7 bits 3:1 select one of the eight
+             * codec registers.  The value comes back in bits 15:4 of the
+             * status register (Apple's drivers shift it down by 4), and the
+             * valid bit stays set: the driver waits for it before every
+             * codec write, including the one that ends read-back.
+             */
+            val = s->codec_ctrl_regs[(s->codec_ctrl_regs[7] >> 1) & 0x7];
+            val = CODEC_STAT_MASK_VALID | ((val & 0xfff) << 4);
         } else {
             /* Return status register */
             val = s->regs[addr] & ~0xff00;
