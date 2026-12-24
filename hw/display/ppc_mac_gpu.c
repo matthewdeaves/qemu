@@ -1308,11 +1308,31 @@ static void ppc_mac_gpu_vblank(void *opaque)
  * taking it would size the shadow buffer (and the surface handed to the UI)
  * shorter than the rows read out of it.
  */
+/*
+ * Bytes of VRAM, counted from the scanout offset, that showing a frame reads.
+ * The last row is read for a whole row of the surface format even when the
+ * stride is shorter: 8bpp is presented through a 32bpp surface.
+ */
+static uint64_t ppc_mac_gpu_scanout_extent(const PPCMacGPUDisplayMode *m,
+                                           uint32_t stride, uint32_t height)
+{
+    uint64_t row = (uint64_t)m->width *
+                   DIV_ROUND_UP(PIXMAN_FORMAT_BPP(m->format), 8);
+
+    if (!height) {
+        return 0;
+    }
+    return (uint64_t)stride * (height - 1) + MAX((uint64_t)stride, row);
+}
+
 static void r200_set_present_pitch(PPCMacGPUState *s, uint32_t dst_pitch)
 {
     uint32_t min = s->disp.width * ((s->disp.bpp + 7) / 8);
 
-    if (dst_pitch < min) {
+    if (dst_pitch < min || (dst_pitch & 3) ||
+        s->disp.offset + ppc_mac_gpu_scanout_extent(&s->disp, dst_pitch,
+                                                    s->disp.height) >
+        s->vram_size) {
         static int pitch_reject_log;
         if (gpu_diag_on() && pitch_reject_log < 10) {
             fprintf(stderr, "[STRIDE_CHANGE] ignoring BLT pitch %u for "
@@ -1474,11 +1494,26 @@ static bool ppc_mac_gpu_update_display_mode(PPCMacGPUState *s)
         m->stride = m->width * ((m->bpp + 7) / 8);
     }
 
+    /*
+     * The frame has to fit in VRAM whatever the guest programmed: CRTC_PITCH
+     * and a learned blit pitch can ask for far more than the card holds.
+     * Fall back to a packed pitch first, then show fewer lines.
+     */
+    if (ppc_mac_gpu_scanout_extent(m, m->stride, m->height) > s->vram_size) {
+        m->stride = m->width * ((m->bpp + 7) / 8);
+    }
+    if (ppc_mac_gpu_scanout_extent(m, m->stride, m->height) > s->vram_size) {
+        m->height = (s->vram_size -
+                     ppc_mac_gpu_scanout_extent(m, m->stride, 1)) /
+                    m->stride + 1;
+    }
+
     /* Scanout offset */
     m->offset = s->regs.crtc_offset;
 
     /* Validate offset + frame fits in VRAM */
-    if (m->offset + (uint64_t)m->stride * m->height > s->vram_size) {
+    if (m->offset + ppc_mac_gpu_scanout_extent(m, m->stride, m->height) >
+        s->vram_size) {
         m->offset = 0;
     }
 

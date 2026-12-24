@@ -191,6 +191,7 @@ qtests_ppc = \
   (config_all_accel.has_key('CONFIG_TCG') ? ['prom-env-test'] : []) +                              \
   (config_all_accel.has_key('CONFIG_TCG') ? ['boot-serial-test'] : []) +                           \
   (config_all_devices.has_key('CONFIG_MAC_NEWWORLD') ? ['openpic-macio-test'] : []) +        \
+  (config_all_devices.has_key('CONFIG_PPC_MAC_GPU') ? ['ppc-mac-gpu-scanout-test'] : []) + \
   ['boot-order-test']
 
 qtests_ppc64 = \
