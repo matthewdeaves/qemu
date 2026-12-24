@@ -234,7 +234,11 @@ typedef struct PPCMacGPUState {
     } regs;
     uint32_t ring_stage_dw[16384];
     uint32_t ring_stage_len;
+    unsigned cp_ib_depth;
+    uint32_t cp_ib_dwords_left;
+    bool cp_ring_busy;
 } PPCMacGPUState;
+#define CP_IB_MAX_DWORDS (16 * 1024 * 1024)
 
 static int g_in_pm4;
 static const char *cp_submission = "test";

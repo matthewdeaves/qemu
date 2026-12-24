@@ -855,6 +855,16 @@ struct PPCMacGPUState {
     uint32_t ring_stage_dw[16384];
     uint32_t ring_stage_len;
 
+    /*
+     * How deep the guest has the command processor inside itself: command
+     * buffers that start command buffers, and whether the ring is being
+     * read.  Zero whenever no register write is in progress, so it is not
+     * part of the migrated state.
+     */
+    unsigned cp_ib_depth;
+    uint32_t cp_ib_dwords_left;    /* allowance for one outermost submission */
+    bool cp_ring_busy;
+
     /* Hardware cursor (patched qemu_vga.ndrv, MMIO BAR + 0xFF00) */
     uint32_t hwc_pix[64 * 64];
     uint32_t hwc_w, hwc_h, hwc_idx;

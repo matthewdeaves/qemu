@@ -9619,9 +9619,43 @@ static struct {
     uint32_t base, size_dw, consumed;
 } last_ib;
 
+/*
+ * A guest may have a command buffer start itself, or start others without
+ * end.  The hardware has two levels of indirection; allow a few more, and
+ * bound the total too, since each level can hold thousands of starts.
+ */
+#define CP_IB_MAX_DEPTH     4
+#define CP_IB_MAX_DWORDS    (16 * 1024 * 1024)  /* per outermost submission */
+
+static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
+                               uint32_t ib_size_dw);
+
 static void ppc_mac_gpu_execute_ib(PPCMacGPUState *s,
                                     uint32_t ib_base,
                                     uint32_t ib_size_dw)
+{
+    uint32_t cost = MAX(ib_size_dw, 16);    /* a tiny one costs a fetch too */
+
+    if (s->cp_ib_depth == 0 && !s->cp_ring_busy) {
+        s->cp_ib_dwords_left = CP_IB_MAX_DWORDS;
+    }
+    if (s->cp_ib_depth >= CP_IB_MAX_DEPTH || cost > s->cp_ib_dwords_left) {
+        s->regs.stall_ib_lost++;
+        qemu_log_mask(LOG_GUEST_ERROR, "ppc-mac-gpu: command buffer "
+                      "base=%08x size=%u dropped: %s\n", ib_base, ib_size_dw,
+                      s->cp_ib_depth >= CP_IB_MAX_DEPTH
+                      ? "nested too deep" : "submission too long");
+        return;
+    }
+    /* A size refused below is not fetched and costs only the minimum. */
+    s->cp_ib_dwords_left -= ib_size_dw > 0x100000 ? 16 : cost;
+    s->cp_ib_depth++;
+    ppc_mac_gpu_run_ib(s, ib_base, ib_size_dw);
+    s->cp_ib_depth--;
+}
+
+static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
+                               uint32_t ib_size_dw)
 {
     if (last_ib.valid && last_ib.deferred) {
         static unsigned next_budget = 20;
@@ -9792,7 +9826,7 @@ static void ppc_mac_gpu_execute_ib(PPCMacGPUState *s,
  * (still old_rptr, via the caller's own read of it before this call) on
  * every path that does not reach the "consumed" line below.
  */
-static void ppc_mac_gpu_process_ring_buffer(PPCMacGPUState *s,
+static void ppc_mac_gpu_read_ring(PPCMacGPUState *s,
                                              uint32_t old_rptr,
                                              uint32_t new_wptr)
 {
@@ -9932,6 +9966,27 @@ static void ppc_mac_gpu_process_ring_buffer(PPCMacGPUState *s,
     s->regs.cp_rb_rptr = (old_rptr + fresh_consumed) & ring_mask;
     s->regs.stall_ring_dwords += fresh_consumed;
     r200_traffic.ring_dwords += fresh_consumed;
+}
+
+/*
+ * A packet in the ring, or in a buffer it starts, can write the registers
+ * that start the ring.  The read pointer has not moved yet at that point,
+ * so reading again from inside would replay the same packets for ever:
+ * the value is kept and nothing more happens until the next write.
+ */
+static void ppc_mac_gpu_process_ring_buffer(PPCMacGPUState *s,
+                                             uint32_t old_rptr,
+                                             uint32_t new_wptr)
+{
+    if (s->cp_ring_busy) {
+        return;
+    }
+    if (s->cp_ib_depth == 0) {
+        s->cp_ib_dwords_left = CP_IB_MAX_DWORDS;
+    }
+    s->cp_ring_busy = true;
+    ppc_mac_gpu_read_ring(s, old_rptr, new_wptr);
+    s->cp_ring_busy = false;
 }
 
 /* The last command packets pushed in by hand, for the stall report. */
@@ -10311,7 +10366,8 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
     }
 
     /* Handle indexed register access via MM_INDEX/MM_DATA */
-    if (addr == R200_MM_DATA && s->regs.mm_index) {
+    if (addr == R200_MM_DATA && s->regs.mm_index &&
+        s->regs.mm_index != R200_MM_DATA) {
         /* Recursive call with the indexed address */
         return ppc_mac_gpu_mmio_read(s, s->regs.mm_index, size);
     }
@@ -11260,8 +11316,9 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
                 nm ? nm : ppc_mac_gpu_reg_name(addr), r200_in_pm4 ? "" : " (mmio)");
     }
 
-    /* Handle indexed register access */
-    if (addr == R200_MM_DATA && s->regs.mm_index) {
+    /* Handle indexed register access; the pair cannot point at itself. */
+    if (addr == R200_MM_DATA && s->regs.mm_index &&
+        s->regs.mm_index != R200_MM_DATA) {
         ppc_mac_gpu_mmio_write(s, s->regs.mm_index, val, size);
         return;
     }
