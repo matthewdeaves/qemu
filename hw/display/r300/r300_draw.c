@@ -1222,6 +1222,27 @@ typedef struct GpuVs {
 #define GPU_VS_BUCKETS 1024
 static GpuVs *gpu_vs_cache[GPU_VS_BUCKETS];
 static uint32_t gpu_vs_next_id = 1;
+static unsigned gpu_vs_n;
+
+unsigned r300_vs_cache_entries(void)
+{
+    return gpu_vs_n;
+}
+
+static void gpu_vs_flush(void)
+{
+    for (unsigned i = 0; i < GPU_VS_BUCKETS; i++) {
+        while (gpu_vs_cache[i]) {
+            GpuVs *m = gpu_vs_cache[i];
+
+            gpu_vs_cache[i] = m->next;
+            free(m->msl);
+            free(m->key);
+            free(m);
+        }
+    }
+    gpu_vs_n = 0;
+}
 
 static void key_push(uint32_t *key, unsigned *n, uint32_t value)
 {
@@ -1415,8 +1436,13 @@ static const GpuVs *gpu_vs_get(const R300State *st, const R300PVSProgram *prog,
     }
     memcpy(key, key_buf, klen * sizeof(*key));
     *m = (GpuVs){ .msl = msl, .id = msl ? gpu_vs_next_id++ : 0,
-                  .in_used = in_used, .key = key, .klen = klen, .next = *bucket };
+                  .in_used = in_used, .key = key, .klen = klen };
+    if (gpu_vs_n >= R300_VS_CACHE_MAX) {
+        gpu_vs_flush();
+    }
+    m->next = *bucket;
     *bucket = m;
+    gpu_vs_n++;
     return msl ? m : NULL;
 }
 

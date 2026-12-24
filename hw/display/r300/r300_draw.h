@@ -252,6 +252,10 @@ typedef struct R300Indices {
 /* Decode a 3D_LOAD_VBPNTR (type-3 0x2F) body. */
 void r300_load_vbpntr(R300Arrays *arr, const uint32_t *d, uint32_t ndw);
 
+/* Vertex programs translated and kept; a full cache is emptied. */
+#define R300_VS_CACHE_MAX 2048
+unsigned r300_vs_cache_entries(void);
+
 /*
  * Build a draw from a 3D_DRAW_VBUF_2 (0x34), 3D_DRAW_IMMD_2 (0x35) or
  * 3D_DRAW_INDX_2 (0x36) body.  Returns false (with *err) when the draw

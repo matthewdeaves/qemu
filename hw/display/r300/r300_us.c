@@ -1488,6 +1488,27 @@ typedef struct R300USEntry {
 #define R300_US_BUCKETS 1024
 static R300USEntry *us_cache[R300_US_BUCKETS];
 static uint32_t us_cache_ids;
+static unsigned us_cache_n;
+
+unsigned r300_us_cache_entries(void)
+{
+    return us_cache_n;
+}
+
+/* Ids keep counting up, so nothing keyed by an old one is mistaken. */
+static void us_cache_flush(void)
+{
+    for (unsigned i = 0; i < R300_US_BUCKETS; i++) {
+        while (us_cache[i]) {
+            R300USEntry *e = us_cache[i];
+
+            us_cache[i] = e->next;
+            free(e->msl);
+            free(e);
+        }
+    }
+    us_cache_n = 0;
+}
 
 static void us_key(R300USKey *k, const R300State *st, const R300FSDesc *desc)
 {
@@ -1572,6 +1593,10 @@ const char *r300_us_msl_cached(const R300State *st, const R300FSDesc *desc,
     e->key = key;
     e->msl = msl;
     e->id = ++us_cache_ids;
+    if (us_cache_n >= R300_US_CACHE_MAX) {
+        us_cache_flush();
+    }
+    us_cache_n++;
     e->ow_ar = strstr(msl, "ow = ar") != NULL;
     e->next = *bucket;
     *bucket = e;

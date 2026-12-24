@@ -24,7 +24,7 @@ R=../../hw/display/r300
 SRC="$R/r300_state.c $R/r300_pvs.c $R/r300_us.c $R/r300_draw.c"
 for t in test_pvs test_us test_draw test_features test_upload test_clear \
          test_lightlog test_vs_build test_writeback test_state_ports \
-         test_panther_resolve; do
+         test_panther_resolve test_cache; do
     cc -O1 -Wall -Wno-unused-function -o "$B/$t" $t.c $SRC -lm
 done
 clang -fobjc-arc -framework Metal -framework Foundation mslcheck.m -o "$B/mslcheck"
@@ -35,6 +35,7 @@ clang -O1 -fobjc-arc -framework Metal -framework Foundation test_gpuvs.m $SRC -o
 clang -O1 -framework Metal -framework Foundation test_archive.m "$R/r300_metal_cache.m" -o "$B/test_archive"
 clang -O1 -framework Metal -framework Foundation test_fence.m -o "$B/test_fence"
 "$B/test_pvs"
+"$B/test_cache"
 env -u R300_CPU_VS "$B/test_vs_build"
 R300_CPU_VS=1 "$B/test_vs_build"
 "$B/test_draw"

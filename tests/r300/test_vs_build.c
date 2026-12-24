@@ -105,6 +105,19 @@ int main(void)
         assert(!!strstr(again.vs_msl, "cp.w = 1.0f;") ==
                !(r300_reg(&changed, 0x20B0) & (1u << 10)));
         r300_draw_free(&again);
+        /* Programs without end: the kept translations stay bounded. */
+        for (unsigned i = 0; i < R300_VS_CACHE_MAX + 10; i++) {
+            changed = base;
+            changed.pvs_mem[1] ^= (i & 255) << 5;
+            changed.pvs_mem[2] ^= (i >> 8) << 5;
+            again = build(&changed, 13);
+            r300_draw_free(&again);
+            assert(r300_vs_cache_entries() <= R300_VS_CACHE_MAX);
+        }
+        again = build(&base, 13);
+        assert(again.vs_msl);
+        r300_draw_free(&again);
+        printf("vertex program cache: %u kept PASS\n", r300_vs_cache_entries());
         puts("GPU packet: 4 inputs / 6 indices; program+state cache and uniform-only reuse PASS");
         fallback("points", 0x4288, 0, 1);
         fallback("lines", 0x4288, 0, 2);
