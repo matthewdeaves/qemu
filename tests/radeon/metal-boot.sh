@@ -15,9 +15,12 @@ disk=$(cd "$(dirname "$disk")" && pwd)/$(basename "$disk")
 mkdir -p "$out"
 tmp=$(mktemp -d /tmp/metalboot.XXXXXX)
 pid=
+talk=
 cleanup() {
+    [ -z "$talk" ] || kill "$talk" 2>/dev/null || :
     [ -z "$pid" ] || kill "$pid" 2>/dev/null || :
-    rm -f "$tmp/disk.qcow2" "$tmp/mon"
+    exec 3>&-
+    rm -f "$tmp/disk.qcow2" "$tmp/mon" "$tmp/in"
     rmdir "$tmp" 2>/dev/null || :
 }
 trap cleanup EXIT
@@ -48,6 +51,20 @@ PPCGPU_RATE=${PPCGPU_RATE:-1} nice -n 15 "$qemu/bin/qemu-system-ppc" \
 pid=$!
 echo "monitor: $tmp/mon" > "$out/run.txt"
 
+# One line to the monitor for the whole run: a caller that hangs up in the
+# middle of a slow picture leaves the monitor without an answer for the next.
+n=0
+until [ -S "$tmp/mon" ]; do
+    n=$((n + 1))
+    [ "$n" -le 60 ] || { echo "QEMU opened no monitor" >&2; exit 1; }
+    sleep 1
+done
+mkfifo "$tmp/in"
+nc -U "$tmp/mon" < "$tmp/in" > "$out/monitor.log" 2>&1 &
+talk=$!
+exec 3> "$tmp/in"
+trap '' PIPE                    # a dead monitor is a picture less, not the end
+
 t=0
 while [ "$t" -lt "$secs" ]; do
     sleep 15
@@ -59,7 +76,8 @@ while [ "$t" -lt "$secs" ]; do
         exit 1
     fi
     shot=$(printf '%s/%04d.png' "$(cd "$out" && pwd)" "$t")
-    printf 'screendump "%s" -f png\n' "$shot" | nc -U -w 2 "$tmp/mon" > /dev/null || :
+    printf 'screendump "%s" -f png\n' "$shot" >&3 || :
     echo "$t s: processor time $(ps -o time= -p "$pid" | tr -d ' ')" >> "$out/run.txt"
 done
+sleep 5                         # for the last picture
 echo "stopped after $secs s" | tee -a "$out/run.txt"
