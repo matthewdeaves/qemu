@@ -9,9 +9,12 @@ if not config_all_devices.has_key('CONFIG_PPC_MAC_GPU')
 endif
 
 r300_dir = '../../hw/display/r300'
+# test_pvs_ref compares bit for bit: no a * b + c as one operation
+r300_cargs = cc.get_supported_arguments('-ffp-contract=off')
 libr300_test = static_library('r300-test',
   files(r300_dir / 'r300_state.c', r300_dir / 'r300_pvs.c',
         r300_dir / 'r300_us.c', r300_dir / 'r300_draw.c'),
+  c_args: r300_cargs,
   build_by_default: false)
 libm = cc.find_library('m', required: false)
 
@@ -19,8 +22,9 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_upload', 'test_clear', 'test_vs_build',
                 'test_writeback', 'test_state_ports',
                 'test_panther_resolve', 'test_limits', 'test_cache',
-                'test_pm4_framing', 'test_us_alu']
+                'test_pm4_framing', 'test_us_alu', 'test_pvs_ref']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
+                   c_args: r300_cargs,
                    dependencies: libm, build_by_default: false)
   # MallocPreScribble: macOS fills new allocations, so a scratch array that
   # is read before it is written shows up.

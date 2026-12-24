@@ -31,7 +31,7 @@ SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c']
 TESTS = ['test_pvs', 'test_us', 'test_draw', 'test_features', 'test_upload',
          'test_clear', 'test_vs_build', 'test_writeback', 'test_state_ports',
          'test_panther_resolve', 'test_limits', 'test_cache',
-         'test_pm4_framing', 'test_us_alu']
+         'test_pm4_framing', 'test_us_alu', 'test_pvs_ref']
 # Tests of plain C that lives in headers, one source file each
 HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c']
 MUTATE = """mutators: [%s]
@@ -56,7 +56,7 @@ def main():
     os.environ['MULL_CONFIG'] = config
     os.environ['ASAN_OPTIONS'] = 'detect_leaks=0'    # the shader caches
     cc = ['clang-19', '-O2', '-g', '-grecord-command-line',
-          '-DR300_US_CACHE_MAX=40',
+          '-DR300_US_CACHE_MAX=40', '-ffp-contract=off',
           '-fsanitize=address,bounds', '-fno-sanitize-recover=all',
           '-fpass-plugin=/usr/lib/mull-ir-frontend-19']
     objects = []
