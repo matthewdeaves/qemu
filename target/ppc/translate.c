@@ -35,6 +35,7 @@
 #include "qemu/atomic128.h"
 #include "spr_common.h"
 #include "power8-pmu.h"
+#include "fastfp.h"
 
 #include "qemu/qemu-print.h"
 #include "qapi/error.h"

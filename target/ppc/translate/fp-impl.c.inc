@@ -30,18 +30,18 @@ static void gen_set_cr1_from_fpscr(DisasContext *ctx)
 #endif
 
 /***                       Floating-Point arithmetic                       ***/
-/* Op codes for helper_fastfp_ab/acb (fpu_helper.c). */
+/* Which operation of fastfp.h a helper is, or -1. */
 static int fastfp_op(void *helper)
 {
     static const struct { void *h; int op; } map[] = {
-        { gen_helper_FADD, 0 }, { gen_helper_FADDS, 1 },
-        { gen_helper_FSUB, 2 }, { gen_helper_FSUBS, 3 },
-        { gen_helper_FMUL, 4 }, { gen_helper_FMULS, 5 },
-        { gen_helper_FDIV, 6 }, { gen_helper_FDIVS, 7 },
-        { gen_helper_FMADD, 16 }, { gen_helper_FMADDS, 17 },
-        { gen_helper_FMSUB, 18 }, { gen_helper_FMSUBS, 19 },
-        { gen_helper_FNMADD, 20 }, { gen_helper_FNMADDS, 21 },
-        { gen_helper_FNMSUB, 22 }, { gen_helper_FNMSUBS, 23 },
+        { gen_helper_FADD, PPC_FF_ADD }, { gen_helper_FADDS, PPC_FF_ADDS },
+        { gen_helper_FSUB, PPC_FF_SUB }, { gen_helper_FSUBS, PPC_FF_SUBS },
+        { gen_helper_FMUL, PPC_FF_MUL }, { gen_helper_FMULS, PPC_FF_MULS },
+        { gen_helper_FDIV, PPC_FF_DIV }, { gen_helper_FDIVS, PPC_FF_DIVS },
+        { gen_helper_FMADD, PPC_FF_MADD }, { gen_helper_FMADDS, PPC_FF_MADDS },
+        { gen_helper_FMSUB, PPC_FF_MSUB }, { gen_helper_FMSUBS, PPC_FF_MSUBS },
+        { gen_helper_FNMADD, PPC_FF_NMADD }, { gen_helper_FNMADDS, PPC_FF_NMADDS },
+        { gen_helper_FNMSUB, PPC_FF_NMSUB }, { gen_helper_FNMSUBS, PPC_FF_NMSUBS },
     };
     for (size_t i = 0; i < ARRAY_SIZE(map); i++) {
         if (map[i].h == helper) {
