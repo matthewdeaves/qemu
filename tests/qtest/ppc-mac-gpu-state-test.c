@@ -6,6 +6,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qobject/qdict.h"
 #include "qemu/bswap.h"
 #include "mac-state-qtest.h"
 #include "ppc-mac-gpu-qtest.h"
@@ -156,6 +157,32 @@ static void test_gart_migrate(void)
     unlink(path);
 }
 
+/* The "trace" property takes the live switches and no other name. */
+static void test_trace(void)
+{
+    QTestState *qts = qtest_init("-M mac99 -vga none "
+                                 "-device ppc-mac-gpu,id=gpu0");
+    const char *const refused[] = { "PPCGPU_DIAG", "PPCGPU_NONSENSE", "PATH" };
+    QDict *r;
+
+    qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
+                             " 'path': 'gpu0', 'property': 'trace',"
+                             " 'value': 'PPCGPU_BLIT_LOG' } }");
+    r = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+                  " 'path': 'gpu0', 'property': 'trace' } }");
+    g_assert_cmpstr(qdict_get_str(r, "return"), ==, "PPCGPU_BLIT_LOG");
+    qobject_unref(r);
+
+    for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
+        r = qtest_qmp(qts, "{ 'execute': 'qom-set', 'arguments': {"
+                      " 'path': 'gpu0', 'property': 'trace',"
+                      " 'value': %s } }", refused[i]);
+        g_assert(qdict_haskey(r, "error"));
+        qobject_unref(r);
+    }
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -164,5 +191,6 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/state/vblank-migrate", test_vblank_migrate);
     qtest_add_func("ppc-mac-gpu/state/gart-reset", test_gart_reset);
     qtest_add_func("ppc-mac-gpu/state/gart-migrate", test_gart_migrate);
+    qtest_add_func("ppc-mac-gpu/state/trace", test_trace);
     return g_test_run();
 }

@@ -27,7 +27,6 @@
 #include "r300/r300_upload.h"
 #include "r300/r300_clear.h"
 #include "radeon_writeback.h"
-#include "ui/poweremu-harmony.h"
 #include <math.h>
 #include <sched.h>
 #include "qemu/log.h"
@@ -47,6 +46,7 @@
 #include "ppc_mac_gpu_3d_regs.h"
 #include "ppc_mac_gpu_renderer.h"
 #include "ppc_mac_gpu_surface.h"
+#include "ppc_mac_gpu_switches.h"
 #include "ui/console.h"
 #include "ui/qemu-pixman.h"
 #include "system/system.h"
@@ -582,9 +582,7 @@ static int g_seq_log_enabled = -1;
 /* ========================================================================
  * Seeing the guest's windows
  *
- * Harmony mode -- showing a virtual Mac's windows on this Mac's desktop
- * rather than its whole screen -- needs to know what the windows are.  The
- * compositor never says; what it does is copy each window's contents to the
+ * The compositor never says which windows there are; what it does is copy each window's contents to the
  * screen, piece by piece, every time anything changes.  A window therefore
  * shows up as a run of copies that share a source surface, and its frame is
  * the rectangle those copies cover.
@@ -606,6 +604,9 @@ static int g_seq_log_enabled = -1;
  * to supply the real identity in the end.
  * ======================================================================== */
 #define PE_WINDOW_MAX 32
+typedef enum {
+    PE_AREA_UNKNOWN, PE_AREA_DESKTOP, PE_AREA_MENUBAR, PE_AREA_WINDOW,
+} PEArea;
 /*
  * Long enough that one redraw of a window stays one burst even when the
  * guest is slow, short enough that dragging a window reports where it is
@@ -641,7 +642,7 @@ static int64_t pe_windows_printed_us;
  * three runs of the same machine.  What the guest *does* with a surface
  * is the same on both systems.
  */
-static PEHarmonyArea pe_area_of(uint32_t x0, uint32_t y0,
+static PEArea pe_area_of(uint32_t x0, uint32_t y0,
                                   uint32_t x1, uint32_t y1,
                                   uint32_t scr_w, uint32_t scr_h)
 {
@@ -670,7 +671,7 @@ static PEHarmonyArea pe_area_of(uint32_t x0, uint32_t y0,
     return PE_AREA_WINDOW;
 }
 
-static const char *pe_area_name(PEHarmonyArea a)
+static const char *pe_area_name(PEArea a)
 {
     switch (a) {
     case PE_AREA_DESKTOP: return "desktop";
@@ -693,12 +694,12 @@ static int64_t pe_desktop_surface_us;     /* and when */
 #define PE_DESKTOP_SURFACE_US (2 * G_TIME_SPAN_SECOND)
 
 /* What a copy out of `surface` covering this rectangle is. */
-static PEHarmonyArea pe_area_of_copy(uint32_t surface,
+static PEArea pe_area_of_copy(uint32_t surface,
                                        uint32_t x0, uint32_t y0,
                                        uint32_t x1, uint32_t y1,
                                        uint32_t scr_w, uint32_t scr_h)
 {
-    PEHarmonyArea a = pe_area_of(x0, y0, x1, y1, scr_w, scr_h);
+    PEArea a = pe_area_of(x0, y0, x1, y1, scr_w, scr_h);
     int64_t now = g_get_monotonic_time();
 
     if (a == PE_AREA_DESKTOP) {
@@ -711,8 +712,7 @@ static PEHarmonyArea pe_area_of_copy(uint32_t surface,
          * screen changes size the compositor fills the newly uncovered
          * strips from the wallpaper's own surface -- (1024,0) 656x768 and
          * (0,768) 1680x282, going from 1024x768 to 1680x1050 -- and by
-         * shape alone those are windows.  Harmony mode would leave two
-         * slabs of wallpaper lying on this Mac's desktop.
+         * shape alone those are windows.
          */
         a = PE_AREA_DESKTOP;
     }
@@ -725,132 +725,14 @@ static const char *pe_window_kind(const PEWindow *e)
                                         e->scr_w, e->scr_h));
 }
 
-/* ---- the tile grid ---------------------------------------------------- */
-
-static bool pe_harm_on;
-static uint8_t *pe_harm_tiles;
-static int pe_harm_cols, pe_harm_rows;
-static uint32_t pe_harm_gen;
-static int64_t pe_harm_resized_us;
-
-/*
- * The grid is kept whether harmony mode is on or not, because it has to
- * be right the instant it is switched on: it is a shadow of the screen,
- * saying what last covered each part of it, and there is no way to work
- * that out after the fact.  A window nobody has touched for ten minutes is
- * still on the screen, and a menu that was closed an hour ago is not.
- * Keeping it costs a few bytes written per copy.
- */
-void ppc_mac_gpu_harmony_enable(bool on)
-{
-    pe_harm_on = on;
-    pe_harm_gen++;
-}
-
-bool ppc_mac_gpu_harmony_tiles(const uint8_t **tiles, int *cols, int *rows,
-                                 uint32_t *generation)
-{
-    if (!pe_harm_on || !pe_harm_tiles) {
-        return false;
-    }
-    *tiles = pe_harm_tiles;
-    *cols = pe_harm_cols;
-    *rows = pe_harm_rows;
-    *generation = pe_harm_gen;
-    return true;
-}
-
-/*
- * Remember what covered each tile.  A window marks every tile it touches,
- * a desktop or menu bar only the tiles it covers completely: the bias is
- * towards showing a little too much of the guest rather than cutting the
- * edge off one of its windows.
- */
-static void pe_harmony_mark(uint32_t surface,
-                              uint32_t x, uint32_t y, uint32_t w, uint32_t h,
-                              uint32_t scr_w, uint32_t scr_h)
-{
-    if (!scr_w || !scr_h) {
-        return;
-    }
-    int cols = (scr_w + PE_HARMONY_TILE - 1) / PE_HARMONY_TILE;
-    int rows = (scr_h + PE_HARMONY_TILE - 1) / PE_HARMONY_TILE;
-    if (cols != pe_harm_cols || rows != pe_harm_rows) {
-        g_free(pe_harm_tiles);
-        pe_harm_tiles = g_malloc0((size_t)cols * rows);
-        pe_harm_cols = cols;
-        pe_harm_rows = rows;
-        pe_harm_resized_us = g_get_monotonic_time();
-    }
-
-    /*
-     * Changing resolution, the compositor fills the newly uncovered strips
-     * from the wallpaper's own surface -- (1024,0) 656x768 and (0,768)
-     * 1680x282, going from 1024x768 to 1680x1050 -- before it puts up a
-     * whole screen.  By shape those are windows, and taking them for
-     * windows leaves a slab of wallpaper lying on this Mac's desktop for
-     * the rest of the session.  Nothing drawn in the moment after a resize
-     * is worth believing; whatever is really there is drawn again directly
-     * afterwards.
-     */
-    int64_t now = g_get_monotonic_time();
-    bool settling = now - pe_harm_resized_us < G_TIME_SPAN_SECOND * 3 / 2;
-    if (settling && ((uint64_t)w * h * 10 < (uint64_t)scr_w * scr_h * 9)) {
-        return;
-    }
-
-    PEHarmonyArea a = pe_area_of_copy(surface, x, y, x + w, y + h,
-                                        scr_w, scr_h);
-    int tx0, ty0, tx1, ty1;
-    if (a == PE_AREA_WINDOW) {
-        tx0 = x / PE_HARMONY_TILE;
-        ty0 = y / PE_HARMONY_TILE;
-        tx1 = (x + w + PE_HARMONY_TILE - 1) / PE_HARMONY_TILE;
-        ty1 = (y + h + PE_HARMONY_TILE - 1) / PE_HARMONY_TILE;
-    } else {
-        tx0 = (x + PE_HARMONY_TILE - 1) / PE_HARMONY_TILE;
-        ty0 = (y + PE_HARMONY_TILE - 1) / PE_HARMONY_TILE;
-        tx1 = (x + w) / PE_HARMONY_TILE;
-        ty1 = (y + h) / PE_HARMONY_TILE;
-    }
-    tx1 = MIN(tx1, cols);
-    ty1 = MIN(ty1, rows);
-
-    /*
-     * A copy that covers nearly the whole screen is the compositor putting
-     * the finished picture up -- wallpaper and windows together -- not the
-     * wallpaper alone.  It says nothing about which part is which, so it
-     * only fills in ground nothing has been seen on yet; taking it for
-     * desktop everywhere wipes out every window that has been found so far,
-     * and they come back only as they happen to be redrawn.  Measured: the
-     * menu bar's clock reappeared within the minute and the rest of the
-     * screen stayed empty.
-     */
-    bool whole_screen = (uint64_t)w * h * 10 >= (uint64_t)scr_w * scr_h * 9;
-
-    for (int ty = ty0; ty < ty1; ty++) {
-        uint8_t *row = pe_harm_tiles + (size_t)ty * cols;
-        for (int tx = tx0; tx < tx1; tx++) {
-            if (whole_screen && row[tx] != PE_AREA_UNKNOWN) {
-                continue;
-            }
-            if (row[tx] != (uint8_t)a) {
-                row[tx] = a;
-                pe_harm_gen++;
-            }
-        }
-    }
-}
-
 static void pe_window_saw_blit(uint32_t surface, uint32_t pitch,
                                uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                uint32_t scr_w, uint32_t scr_h)
 {
     const char *on = getenv("PPCGPU_WINDOWS");
-    if (!w || !h) {
+    if (!on || !w || !h) {
         return;
     }
-    pe_harmony_mark(surface, x, y, w, h, scr_w, scr_h);
     int64_t now = g_get_monotonic_time();
     if (on && on[0] >= '2') {
         /* Every copy, for working out what the compositor is doing. */
@@ -950,6 +832,9 @@ static void G_GNUC_PRINTF(1, 2) seq_log(const char *fmt, ...)
 static void G_GNUC_PRINTF(2, 3) blit_path_log(const char *path, const char *fmt, ...)
 {
     static FILE *f = NULL;
+    if (!TRACE_ON("PPCGPU_BLIT_LOG")) {
+        return;
+    }
     if (!f) {
         f = fopen("/tmp/gpu_blit_paths.log", "w");
         if (!f) return;
@@ -3306,21 +3191,8 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
             sync_each = getenv("R300_SYNC") != NULL;   /* debug: no batching */
         }
         r200_rate.gpu_vs += pkt.vs_msl != NULL;
-        FILE *lf = r300_lightlog();
-        if (lf) {
-            fprintf(lf, "TIME D%llu real_us=%lld monotonic_us=%lld\n",
-                    (unsigned long long)pkt.diag_draw,
-                    (long long)g_get_real_time(),
-                    (long long)g_get_monotonic_time());
-        }
-        r300_lightlog_draw(s->r3, &pkt);
         int rr = s->renderer->draw_r300(s->renderer_opaque, vram,
                                         s->vram_alloc_size, &pkt);
-        if (lf) {
-            fprintf(lf, "RESULT D%llu renderer=%d\n",
-                    (unsigned long long)pkt.diag_draw, rr);
-            fflush(lf);
-        }
         if (s->r3_dump && g_r300_arm_rt && pkt.rt_gpu_addr == g_r300_arm_rt) {
             fprintf(s->r3_dump, "   renderer -> %d\n", rr);
         }
@@ -4124,14 +3996,6 @@ static void ppc_mac_gpu_host_data_write(PPCMacGPUState *s, uint32_t val)
         return;
     }
 
-    if (s->r3 && !s->host_data_cur_x && !s->host_data_cur_y &&
-        r300_lightlog()) {
-        fprintf(r300_lightlog(), "UPLOAD afterD%llu path=HOST_DATA "
-                "addr=%08x pitch=%u xy=%u,%u wh=%u,%u bpp=%u first=%08x\n",
-                (unsigned long long)s->r3->draws, s->host_data_offset,
-                s->host_data_pitch, s->host_data_dst_x, s->host_data_dst_y,
-                s->host_data_w, s->host_data_h, s->host_data_bpp, val);
-    }
 
     uint8_t *vram = memory_region_get_ram_ptr(&s->vram);
     uint32_t bpp = s->host_data_bpp ? s->host_data_bpp : 4;
@@ -8354,7 +8218,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 /* Diagnostic: comprehensive BITBLT_MULTI logging */
                 {
                     static int bbm_log = 0;
-                    if (bbm_log < 200) {
+                    if (TRACE_ON("PPCGPU_BLIT_LOG") && bbm_log < 200) {
                         FILE *f = fopen("/tmp/gpu_blit_diag.txt", "a");
                         if (f) {
                             /* Raw PM4 dwords */
@@ -8891,7 +8755,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 /* Log PAINT_MULTI diagnostics */
                 {
                     static int paint_log = 0;
-                    if (paint_log < 50) {
+                    if (TRACE_ON("PPCGPU_BLIT_LOG") && paint_log < 50) {
                         FILE *f2 = fopen("/tmp/gpu_blit_diag.txt", "a");
                         if (f2) {
                             fprintf(f2, "\n=== PAINT[%d] gmc=0x%08x rop=0x%02x "
@@ -9027,19 +8891,6 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                         (dwh >> 16) & 0x3FFF, dwh & 0x3FFF,
                         body_dw - 4);
 
-                if (s->r3 && r300_lightlog()) {
-                    FILE *lf = r300_lightlog();
-                    fprintf(lf, "UPLOAD afterD%llu path=PM4_HOSTDATA "
-                            "gmc=%08x po=%08x addr=%08x pitch=%u "
-                            "xy=%u,%u wh=%u,%u words=%u first=",
-                            (unsigned long long)s->r3->draws, gmc, po,
-                            dst_offset, dst_pitch, dst_x, dst_y,
-                            blit_w, blit_h, body_dw - 4);
-                    for (unsigned w = 4; w < body_dw && w < 12; w++) {
-                        fprintf(lf, "%08x,", d[w]);
-                    }
-                    fprintf(lf, "\n");
-                }
 
                 /* Path instrumentation for HOSTDATA */
                 g_blit_stats.hostdata_count++;
@@ -10704,7 +10555,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
          * is -- but reporting zero here stops Mac OS X booting: the
          * driver's engine bring-up waits for these counts to become
          * non-zero, and hangs at the grey Apple with no spinner if they
-         * never do.  So the counts stay as they were, and PPCGPU_CSQ_IDLE=1
+         * never do.  So the counts stay as they were, and PPCGPU_CSQ=idle
          * reports an empty queue for anyone chasing a driver that waits
          * for the queue to drain instead.
          */
@@ -13096,8 +12947,8 @@ static const Property ppc_mac_gpu_properties[] = {
  *   qom-set /machine/peripheral/gpu0 trace POWEREMU_TEX_TRACE
  *   qom-set /machine/peripheral/gpu0 trace -POWEREMU_TEX_TRACE
  *
- * Only names beginning POWEREMU_ are accepted: this is a debugging handle,
- * not a way to set the emulator's environment at large.
+ * Only the names marked "live" in ppc_mac_gpu_switches.h are accepted: this
+ * is a debugging handle, not a way to set the emulator's environment at large.
  */
 static void ppc_mac_gpu_set_trace(Object *obj, const char *value, Error **errp)
 {
@@ -13108,9 +12959,19 @@ static void ppc_mac_gpu_set_trace(Object *obj, const char *value, Error **errp)
         off = true;
         name++;
     }
-    if (!name || (!g_str_has_prefix(name, "POWEREMU_") &&
-                  !g_str_has_prefix(name, "PPCGPU_"))) {
-        error_setg(errp, "trace names must begin with POWEREMU_ or PPCGPU_");
+    const PPCMacGPUSwitch *sw = NULL;
+    for (size_t i = 0; i < ARRAY_SIZE(ppc_mac_gpu_switches); i++) {
+        if (!g_strcmp0(name, ppc_mac_gpu_switches[i].name)) {
+            sw = &ppc_mac_gpu_switches[i];
+        }
+    }
+    if (!sw) {
+        error_setg(errp, "no such switch: see the list in "
+                   "README.radeon-9700.md");
+        return;
+    }
+    if (!sw->live) {
+        error_setg(errp, "%s is read once: set it before QEMU starts", name);
         return;
     }
     if (off) {
@@ -13126,25 +12987,20 @@ static void ppc_mac_gpu_set_trace(Object *obj, const char *value, Error **errp)
 
 static char *ppc_mac_gpu_get_trace(Object *obj, Error **errp)
 {
-    /* What is on, of the traces this device knows about. */
-    static const char *const names[] = {
-        "POWEREMU_STALL_TRACE", "POWEREMU_FENCE_TRACE", "POWEREMU_TEX_TRACE",
-        "POWEREMU_VP_TRACE", "POWEREMU_POLL_TRACE",
-        /* The direct R200 path logs per draw only under these. */
-        "PPCGPU_SEQ_LOG", "PPCGPU_DIAG", "PPCGPU_WINDOWS", "PPCGPU_RATE",
-    };
-    GString *out = g_string_new(NULL);
-    int i;
+    /* The live switches that are on. */
+    GString *on = g_string_new(NULL);
 
-    for (i = 0; i < ARRAY_SIZE(names); i++) {
-        if (g_getenv(names[i])) {
-            g_string_append_printf(out, "%s%s", out->len ? " " : "", names[i]);
+    for (size_t i = 0; i < ARRAY_SIZE(ppc_mac_gpu_switches); i++) {
+        const PPCMacGPUSwitch *sw = &ppc_mac_gpu_switches[i];
+
+        if (sw->live && getenv(sw->name)) {
+            g_string_append_printf(on, "%s%s", on->len ? " " : "", sw->name);
         }
     }
-    if (!out->len) {
-        g_string_append(out, "none");
+    if (!on->len) {
+        g_string_append(on, "none");
     }
-    return g_string_free(out, false);
+    return g_string_free(on, false);
 }
 
 static char *ppc_mac_gpu_get_perf(Object *obj, Error **errp)
