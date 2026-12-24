@@ -157,7 +157,7 @@ static void check_split_type0_not_reparsed(void)
 static void check_split_type3_and_header_only(void)
 {
     uint32_t ring[4] = {0};
-    ring[0] = 0xC0020000u;                  /* type 3, 3 body dwords -> 4 total */
+    ring[0] = 0xC0020000u;                  /* type 3, 4 dwords */
     ring[1] = 1; ring[2] = 2; ring[3] = 3;
 
     assert(run_walker(ring, 1) == 0 && executed_n == 0);  /* header only */
@@ -205,7 +205,7 @@ static void check_no_replay(void)
 static void check_complete_prefix_incomplete_tail(void)
 {
     uint32_t ring[] = {0x00000600u, 0x600d0000u,          /* marker: complete */
-                        0x00030578u, 1, 2, 3, 4};          /* tail packet, 5 total */
+                        0x00030578u, 1, 2, 3, 4};          /* tail, 5 total */
 
     /* Window covers the whole marker plus only 2 of the tail's 5 dwords. */
     assert(run_walker(ring, 4) == 2 && executed_n == 1);

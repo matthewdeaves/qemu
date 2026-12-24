@@ -14,7 +14,9 @@ static inline uint64_t r300_clear_bytes(uint32_t scissor_br, uint64_t pitch,
     }
     uint64_t rows = (uint64_t)(bottom - 1440 + 1) * samples;
     uint64_t available = (vram_size - offset) / pitch;
-    if (rows > available) rows = available;
+    if (rows > available) {
+        rows = available;
+    }
     return rows * pitch;
 }
 #endif

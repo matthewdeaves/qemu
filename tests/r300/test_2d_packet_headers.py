@@ -85,7 +85,8 @@ static void check_bbm_full_header_fits(void)
     /* All four header-growing GMC bits set, body_dw exactly 6: the 6-dword
      * header (GMC, src_po, dst_po, [src clip skipped], clip_tl, clip_br)
      * fits exactly -- must succeed and read the real values. */
-    uint32_t gmc = R200_GMC_SRC_PITCH_OFFSET_CNTL | R200_GMC_DST_PITCH_OFFSET_CNTL
+    uint32_t gmc = R200_GMC_SRC_PITCH_OFFSET_CNTL |
+                   R200_GMC_DST_PITCH_OFFSET_CNTL
                  | R200_GMC_SRC_CLIPPING | R200_GMC_DST_CLIPPING;
     uint32_t *d = mkbuf(6, gmc, 0x11111111u, 0x22222222u, 0xdeadbeefu,
                          0x33333333u, 0x44444444u);
@@ -106,7 +107,8 @@ static void check_bbm_full_header_fits(void)
  * a 4-dword allocation. */
 static void check_bbm_overrun_rejected(void)
 {
-    uint32_t gmc = R200_GMC_SRC_PITCH_OFFSET_CNTL | R200_GMC_DST_PITCH_OFFSET_CNTL
+    uint32_t gmc = R200_GMC_SRC_PITCH_OFFSET_CNTL |
+                   R200_GMC_DST_PITCH_OFFSET_CNTL
                  | R200_GMC_SRC_CLIPPING | R200_GMC_DST_CLIPPING;
     uint32_t *d = mkbuf(4, gmc, 1, 2, 3);
     uint32_t hdr_dw, src_po, dst_po, clip_tl, clip_br;
@@ -121,7 +123,8 @@ static void check_bbm_overrun_rejected(void)
                                  &clip_tl, &clip_br);
     assert(!ok);
     free(d);
-    puts("bbm overrun (body_dw 4 and 5, all GMC bits set): PASS (rejected, no OOB read)");
+    puts("bbm overrun (body_dw 4 and 5, all GMC bits set): PASS "
+         "(rejected, no OOB read)");
 }
 
 static void check_pm_minimal(void)
@@ -189,7 +192,8 @@ static void check_pm_dst_clipping_too_short_rejected(void)
     assert(ok && idx == 4 && color == 0x77777777u);
     assert(x0 == 2 && y0 == 1 && x1 == 4 && y1 == 3);
     free(d);
-    puts("pm DST_CLIPPING too-short header rejected (not silently skipped): PASS");
+    puts("pm DST_CLIPPING too-short header rejected "
+         "(not silently skipped): PASS");
 }
 
 int main(void)

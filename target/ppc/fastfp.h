@@ -233,6 +233,7 @@ bool ppc_fastfp_acb(uint32_t op, uint64_t a, uint64_t c,
                  */
                 double p_err, a1, a2, b1, b2;
 
+                /* volatile: the product is rounded before the sum */
                 volatile double product = x * y;
 
                 p = product;

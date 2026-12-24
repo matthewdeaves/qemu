@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # CI for the radeon-9700 branch: the two hosts README.radeon-9700.md names.
 # Linux builds without Metal and runs the unit tests (tests/r300 among them),
 # QEMU's and the branch's ppc qtests, the two PowerPC differentials and lint on

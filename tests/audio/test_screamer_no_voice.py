@@ -58,7 +58,8 @@ ring_code = source[sdbg_start:sdbg_end] + source[tx_start:tx_end]
 assert 'if (!s->voice) {' in ring_code and 's->rpos = s->wpos;' in ring_code, \
     'screamer_pace_cb no longer drains the ring with no voice -- update slice'
 assert ring_code.count('s->primed = false;') >= 2, \
-    'screamer_pace_cb no longer clears primed at both drain sites -- update slice'
+    'screamer_pace_cb no longer clears primed at both drain sites -- '
+    'update slice'
 
 settings_start = source.index(
     'static void screamer_update_settings(ScreamerState *s)')
@@ -67,12 +68,14 @@ settings_end = source.index(
 settings_code = source[settings_start:settings_end]
 assert settings_code.index('s->mixbuf = g_malloc0') < settings_code.index(
     'audio_be_open_out'), \
-    'screamer_update_settings no longer allocates the ring before opening the voice -- update slice'
+    'screamer_update_settings no longer allocates the ring before '
+    'opening the voice -- update slice'
 
 cb_start = source.index(
     'static void screamerspk_callback(void *opaque, int free_b)')
 callback_code = source[cb_start:settings_start]
-assert 's->primed = false' in callback_code and 'SCREAMER_PRIME_MS' in callback_code, \
+assert ('s->primed = false' in callback_code
+        and 'SCREAMER_PRIME_MS' in callback_code), \
     'screamerspk_callback priming logic changed -- update slice'
 
 stub = r'''
@@ -223,7 +226,7 @@ static void run_settings_then_ticks(uint32_t dma_len)
     io.is_last = 0;
 
     fake_now = 0;
-    int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000;   /* 1ms, like the real pacer */
+    int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000; /* 1ms pacer */
     for (int i = 0; i < 20000 && io.len > 0; i++) {
         fake_now += tick_ns;
         screamer_pace_cb(&s);

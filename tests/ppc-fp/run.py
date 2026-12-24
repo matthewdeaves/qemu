@@ -80,7 +80,8 @@ def run_image(img, out, strict):
     env = dict(os.environ, PPC_STRICT_FP='1' if strict else '0')
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '128',
                           '-bios', os.path.join(out, 'jump.bin'),
-                          '-device', f'loader,file={img}', '-display', 'none', '-serial', 'none',
+                          '-device', f'loader,file={img}',
+                          '-display', 'none', '-serial', 'none',
                           '-audio', 'none',
                           '-monitor', f'unix:{sock},server=on,wait=off'],
                          stdout=subprocess.DEVNULL, env=env)

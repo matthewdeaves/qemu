@@ -71,8 +71,9 @@ static uint64_t operand(unsigned kind)
 /* the same operation on the host, with its flags */
 static double reference(uint32_t op, double a, double b, double c, int *flags)
 {
+    /* volatile: the compiler must not work these out itself */
     volatile double x = a, y = b, z = c, d;
-    volatile float fx, fy, fz, f;
+    volatile float fx, fy, fz, f;    /* volatile: the same */
     bool fused = op >= PPC_FF_MADD;
     int kind = fused ? (op - PPC_FF_MADD) >> 1 : 0;
     bool single = op & 1;
@@ -186,7 +187,7 @@ int main(void)
                           FE_DIVBYZERO))) {
                 if (bad++ < 8) {
                     printf("op %u a=%016llx c=%016llx b=%016llx: %016llx "
-                           "inexact %d, host %016llx flags %#x\n", op,
+                           "inexact %d, host %016llx flags 0x%x\n", op,
                            (unsigned long long)a, (unsigned long long)c,
                            (unsigned long long)b, (unsigned long long)ret,
                            inexact, (unsigned long long)want, flags);

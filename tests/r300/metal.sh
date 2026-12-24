@@ -11,11 +11,13 @@ export MallocPreScribble=1
 T=$B/tests/r300
 R=../../hw/display/r300
 SRC="$R/r300_state.c $R/r300_pvs.c $R/r300_us.c $R/r300_draw.c"
-clang -fobjc-arc -framework Metal -framework Foundation mslcheck.m -o "$T/mslcheck"
+FRAMEWORKS="-fobjc-arc -framework Metal -framework Foundation"
+clang $FRAMEWORKS mslcheck.m -o "$T/mslcheck"
 for t in test_zs test_fmt test_raster test_gpuvs; do
-    clang -O1 -fobjc-arc -framework Metal -framework Foundation $t.m $SRC -o "$T/$t"
+    clang -O1 $FRAMEWORKS $t.m $SRC -o "$T/$t"
 done
-clang -O1 -fobjc-arc -framework Metal -framework Foundation test_archive.m "$R/r300_metal_cache.m" -o "$T/test_archive"
+clang -O1 $FRAMEWORKS test_archive.m "$R/r300_metal_cache.m" \
+    -o "$T/test_archive"
 "$T/test_us" > "$T/qe.metal"
 "$T/mslcheck" "$T/qe.metal"
 "$T/test_zs"

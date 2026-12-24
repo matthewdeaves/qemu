@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """checkpatch and, with a build folder, clang-tidy, on this fork's own lines.
 
 usage: tests/lint-changed.py [--tidy BUILDDIR] [base]
@@ -19,6 +20,15 @@ import sys
 RELEASE = '88504569ca0b'  # v11.2.0, the release the branch is on
 AUTHOR = 'Deaves'
 TAKEN_OVER = 'docs/radeon/taken-over.txt'
+# checkpatch findings that are kept: files, what it says, why.
+EXCUSED = (
+    (r'r300_metal_cache\.h', r"before open square bracket|arch",
+     'Objective-C, which checkpatch reads as C'),
+    (r'target/ppc/fastfp\.h', r"around that '-'|parenthesis",
+     'a hexadecimal floating constant, 0x1p-900, read as a subtraction'),
+    (r'tests/ppc-(fp|vmx)/.*\.(c|S|ld)', r'.',
+     'guest programs: assembler lists and macros that expand to case labels'),
+)
 
 
 def git(*args):
@@ -76,8 +86,11 @@ def main():
                    f'{RELEASE}..HEAD').split())
     diff = git('diff', f'{base}...HEAD')
     with open(TAKEN_OVER) as f:
-        taken = {line.strip() for line in f if line.strip()[:1] not in ('', '#')}
-    found = [hit for hit in checkpatch(diff) if hit[0] not in taken]
+        taken = {line.strip() for line in f
+                 if line.strip()[:1] not in ('', '#')}
+    found = [hit for hit in checkpatch(diff) if hit[0] not in taken and
+             not any(re.search(path, hit[0]) and re.search(what, hit[2])
+                     for path, what, _ in EXCUSED)]
     if build:
         with open(f'{build}/compile_commands.json') as f:
             built = {c['file'] for c in json.load(f)}

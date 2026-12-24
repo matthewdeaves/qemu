@@ -406,7 +406,8 @@ static void check_oversized_packet_stages_and_completes(void)
     ppc_mac_gpu_process_ring_buffer(&s, old_rptr, new_wptr);
     assert(s.regs.cp_rb_rptr == new_wptr);
     assert(executed_n == 0); /* still incomplete: one dword short */
-    puts("oversized packet stays staged across a too-small update: PASS (round 2)");
+    puts("oversized packet stays staged across a too-small update: "
+         "PASS (round 2)");
 
     old_rptr = s.regs.cp_rb_rptr;
     new_wptr = (old_rptr + 1) & ring_mask;
@@ -418,7 +419,8 @@ static void check_oversized_packet_stages_and_completes(void)
     assert(executed_n ==
            1); /* the staged packet, reassembled, dispatched once */
     assert(executed_last_hdr == hdr);
-    puts("oversized packet completes across two separate small updates: PASS (round 3)");
+    puts("oversized packet completes across two separate small updates: "
+         "PASS (round 3)");
 }
 
 /*

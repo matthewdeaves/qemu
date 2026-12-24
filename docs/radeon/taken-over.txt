@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Files taken over from other projects, as they came in. Lint
 # (tests/lint-changed.py) runs clang-tidy, not checkpatch, on the lines this
 # project wrote in them: those keep the style around them.

@@ -21,7 +21,9 @@ int main(void)
     assert(bytes == depth);
     memset(vram, 0xff, bytes);
     assert(vram[depth - 1] == 0xff);
-    for (size_t i = depth; i < depth + lightmap; i++) assert(vram[i] == 0x5a);
+    for (size_t i = depth; i < depth + lightmap; i++) {
+        assert(vram[i] == 0x5a);
+    }
     assert(r300_clear_bytes(0x113e99f, pitch, 4, 0, depth * 4) == depth * 4);
     assert(r300_clear_bytes(1440u << 13, pitch, 1, 0, pitch) == pitch);
     assert(r300_clear_bytes(1439u << 13, pitch, 1, 0, pitch) == 0);

@@ -181,7 +181,8 @@ int main(void)
     ptes[0].addr = UINT64_C(0xfffff000) + 0xfffff * 4;
     assert(ppc_mac_gpu_gart_translate_trace(&s, 0xfffff020, &phys, &x));
     assert(x.page_idx == 0xfffff && x.pte_addr > UINT32_MAX);
-    puts("CP read diagnostics: PASS (fallback, page boundaries, PTE/data failures, no extra reads)");
+    puts("CP read diagnostics: PASS (fallback, page boundaries, "
+         "PTE/data failures, no extra reads)");
     return 0;
 }
 '''
