@@ -182,6 +182,14 @@ static void screamer_pace_cb(void *opaque)
     s->pace_frac -= due * NANOSECONDS_PER_SECOND;
     due = MIN(due, (int64_t)s->rate / 20);    /* at most 50 ms after a stall */
 
+    /*
+     * Arm the next tick before moving data.  Completing a descriptor can
+     * start the next one synchronously, and pmac_screamer_tx() takes a timer
+     * that is not pending to mean the hardware was idle: it would clear
+     * pace_frac and lose the fraction of a frame carried over.
+     */
+    timer_mod(s->pace_timer, now + SCREAMER_PACE_NS);
+
     int moved = 0;
     while (due > 0 && s->io.len) {
         int n = pmac_screamer_tx_transfer(s, due);
@@ -211,9 +219,8 @@ static void screamer_pace_cb(void *opaque)
     if (moved) {
         s->pace_idle = 0;
     } else if (++s->pace_idle > 200) {      /* ~200 ms without DMA: stop */
-        return;
+        timer_del(s->pace_timer);
     }
-    timer_mod(s->pace_timer, now + SCREAMER_PACE_NS);
 }
 
 static void pmac_screamer_tx(DBDMA_io *io)
@@ -473,6 +480,11 @@ static void screamer_control_write(ScreamerState *s, uint32_t val)
 
 static void screamer_codec_write(ScreamerState *s, hwaddr addr, uint64_t val)
 {
+    /* Register 3 is not a register (Apple: kInvalidRegNumber = 3). */
+    if (addr == 3 || addr >= ARRAY_SIZE(s->codec_ctrl_regs)) {
+        return;
+    }
+
     //SCREAMER_DPRINTF("%s: addr " HWADDR_PRIx " val %" PRIx64 "\n", __func__, addr, val);
 
     switch (addr) {
@@ -509,13 +521,19 @@ static uint64_t screamer_read(void *opaque, hwaddr addr, unsigned size)
         break;
     case CODEC_STAT_REG:
         if (s->codec_ctrl_regs[7] & 1) {
-            /* Read back mode */
-            val = s->codec_ctrl_regs[(s->codec_ctrl_regs[7] >> 1) & 0xe];
+            /*
+             * Read-back mode.  Register 7 bits 3:1 select one of the eight
+             * codec registers.  The value comes back in bits 15:4 of the
+             * status register (Apple's drivers shift it down by 4), and the
+             * valid bit stays set: the driver waits for it before every
+             * codec write, including the one that ends read-back.
+             */
+            val = s->codec_ctrl_regs[(s->codec_ctrl_regs[7] >> 1) & 0x7];
+            val = CODEC_STAT_MASK_VALID | ((val & 0xfff) << 4);
         } else {
             /* Return status register */
-            val = s->regs[addr] & ~0xff00;
-            val |= CODEC_STAT_MANUFACTURER_CRYSTAL | CODEC_STAT_AWACS_REVISION |
-                   CODEC_STAT_MASK_VALID;
+            val = CODEC_STAT_MANUFACTURER_CRYSTAL | CODEC_STAT_AWACS_REVISION |
+                  CODEC_STAT_MASK_VALID;
         }
         break;
     case CLIP_CNT_REG:
@@ -557,6 +575,8 @@ static void screamer_write(void *opaque, hwaddr addr,
         screamer_codec_write(s, codec_addr, val & 0xfff);
         break;
     case CODEC_STAT_REG:
+        /* Status is read-only */
+        break;
     case CLIP_CNT_REG:
     case BYTE_SWAP_REG:
         s->regs[addr] = val & 0xffffffff;

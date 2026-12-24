@@ -26,6 +26,7 @@
 #include "r300/r300_draw.h"
 #include "r300/r300_upload.h"
 #include "r300/r300_clear.h"
+#include "radeon_writeback.h"
 #include "ui/poweremu-harmony.h"
 #include <math.h>
 #include <sched.h>
@@ -50,6 +51,9 @@
 #include "system/system.h"
 #include "hw/display/ppc_mac_gpu_vp.h"
 #include "trace.h"
+
+/* Set by the Metal renderer; stays NULL on hosts without it. */
+FrameTracker *g_frame_tracker;
 
 /* UniNorth AGP bridge GART base — defined in hw/pci-host/uninorth.c */
 hwaddr uninorth_get_agp_gart_base(void);
@@ -1304,11 +1308,31 @@ static void ppc_mac_gpu_vblank(void *opaque)
  * taking it would size the shadow buffer (and the surface handed to the UI)
  * shorter than the rows read out of it.
  */
+/*
+ * Bytes of VRAM, counted from the scanout offset, that showing a frame reads.
+ * The last row is read for a whole row of the surface format even when the
+ * stride is shorter: 8bpp is presented through a 32bpp surface.
+ */
+static uint64_t ppc_mac_gpu_scanout_extent(const PPCMacGPUDisplayMode *m,
+                                           uint32_t stride, uint32_t height)
+{
+    uint64_t row = (uint64_t)m->width *
+                   DIV_ROUND_UP(PIXMAN_FORMAT_BPP(m->format), 8);
+
+    if (!height) {
+        return 0;
+    }
+    return (uint64_t)stride * (height - 1) + MAX((uint64_t)stride, row);
+}
+
 static void r200_set_present_pitch(PPCMacGPUState *s, uint32_t dst_pitch)
 {
     uint32_t min = s->disp.width * ((s->disp.bpp + 7) / 8);
 
-    if (dst_pitch < min) {
+    if (dst_pitch < min || (dst_pitch & 3) ||
+        s->disp.offset + ppc_mac_gpu_scanout_extent(&s->disp, dst_pitch,
+                                                    s->disp.height) >
+        s->vram_size) {
         static int pitch_reject_log;
         if (gpu_diag_on() && pitch_reject_log < 10) {
             fprintf(stderr, "[STRIDE_CHANGE] ignoring BLT pitch %u for "
@@ -1470,11 +1494,26 @@ static bool ppc_mac_gpu_update_display_mode(PPCMacGPUState *s)
         m->stride = m->width * ((m->bpp + 7) / 8);
     }
 
+    /*
+     * The frame has to fit in VRAM whatever the guest programmed: CRTC_PITCH
+     * and a learned blit pitch can ask for far more than the card holds.
+     * Fall back to a packed pitch first, then show fewer lines.
+     */
+    if (ppc_mac_gpu_scanout_extent(m, m->stride, m->height) > s->vram_size) {
+        m->stride = m->width * ((m->bpp + 7) / 8);
+    }
+    if (ppc_mac_gpu_scanout_extent(m, m->stride, m->height) > s->vram_size) {
+        m->height = (s->vram_size -
+                     ppc_mac_gpu_scanout_extent(m, m->stride, 1)) /
+                    m->stride + 1;
+    }
+
     /* Scanout offset */
     m->offset = s->regs.crtc_offset;
 
     /* Validate offset + frame fits in VRAM */
-    if (m->offset + (uint64_t)m->stride * m->height > s->vram_size) {
+    if (m->offset + ppc_mac_gpu_scanout_extent(m, m->stride, m->height) >
+        s->vram_size) {
         m->offset = 0;
     }
 
@@ -2065,8 +2104,16 @@ static void ppc_mac_gpu_rptr_writeback(PPCMacGPUState *s)
         return;                       /* nowhere to write, or the guest said not to */
     }
     uint32_t fb_base = (s->regs.mc_fb_location & 0xFFFF) << 16;
+    /*
+     * CP_RB_RPTR_ADDR[1:0] selects the writeback byte order. Panther
+     * requests SWAP_32 (2) and reads the copy with a native PPC load.
+     * Ignoring it turns RPTR 0x7f8 into 0xf8070000; the driver sees zero
+     * free slots and stops submitting once the ring first fills.
+     */
     uint32_t wire_val = TRACE_ON("POWEREMU_WB_BE")
-        ? cpu_to_be32(s->regs.cp_rb_rptr) : cpu_to_le32(s->regs.cp_rb_rptr);
+        ? cpu_to_be32(s->regs.cp_rb_rptr)
+        : cpu_to_le32(radeon_rptr_writeback_word(s->regs.cp_rb_rptr,
+                                               s->regs.cp_rb_rptr_addr & 3));
 
     if (!ppc_mac_gpu_gart_translate(s, addr, &phys) &&
         !ppc_mac_gpu_agp_translate(s, addr, &phys)) {
@@ -11084,7 +11131,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
         }
     }
 
-    if (unlikely(trace_event_get_state(TRACE_PPC_MAC_GPU_MMIO_READ))) {
+    if (unlikely(trace_event_get_state_backends(TRACE_PPC_MAC_GPU_MMIO_READ))) {
         trace_ppc_mac_gpu_mmio_read(size, addr, ppc_mac_gpu_reg_name(addr), val);
     }
     if (unlikely(s->r3_dump && s->r3 && s->r3->draws && s->r3_trace_lines < 40000)) {

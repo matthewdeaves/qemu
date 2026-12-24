@@ -333,6 +333,11 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
+    /* Keep cursor dimensions tied to the bitmap across view resizes,
+     * without waiting for the guest to upload another cursor image. */
+    if (cursor) {
+        [cursorLayer setBounds:CGRectMake(0, 0, cursor->width, cursor->height)];
+    }
     [cursorLayer setPosition:position];
     [cursorLayer setHidden:!mouseOn];
     [CATransaction commit];
@@ -530,7 +535,12 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 
 - (void) updateBounds
 {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
     [self setBoundsSize:NSMakeSize(screen.width, screen.height)];
+    /* Resizing does not require a new cursor image from the guest. */
+    [self setMouseX:mouseX y:mouseY on:mouseOn];
+    [CATransaction commit];
 }
 
 #pragma clang diagnostic push
@@ -1884,6 +1894,9 @@ static void cocoa_clipboard_notify(Notifier *notifier, void *data)
         cocoa_clipboard_update_info(notify->info);
         return;
     case QEMU_CLIPBOARD_RESET_SERIAL:
+        /* ignore */
+        return;
+    case QEMU_CLIPBOARD_PEER_UPDATE:
         /* ignore */
         return;
     }

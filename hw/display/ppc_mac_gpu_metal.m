@@ -37,8 +37,6 @@
 #include "ppc_mac_gpu_3d_regs.h"
 #include "ppc_mac_gpu_surface.h"
 
-FrameTracker *g_frame_tracker = NULL;
-
 static bool metal_flush_r200(void *opaque);
 
 /* ========================================================================
