@@ -1835,10 +1835,12 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         for (int k = 0; k < 6; k++) {
             const float *cp = out[lay.pos];
             float pl[4];
+            /* Same W as the position: 1 if the vertex supplies none. */
+            float w = (r300_reg(st, VAP_VTE_CNTL) & (1u << 10)) ? cp[3] : 1.0f;
 
             memcpy(pl, &st->pvs_mem[(R300_PVS_UCP_START + k) * 4], sizeof(pl));
             xv[j].ucp[k] = (clip >> k) & 1 ? cp[0] * pl[0] + cp[1] * pl[1] +
-                                             cp[2] * pl[2] + cp[3] * pl[3] : 1.0f;
+                                             cp[2] * pl[2] + w * pl[3] : 1.0f;
         }
     }
     if (rects) {

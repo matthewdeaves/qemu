@@ -50,5 +50,22 @@ int main(void)
     assert(fabsf(lo[0]) < .001f && fabsf(lo[1]) < .001f);
     assert(fabsf(hi[0] - 740) < .001f && fabsf(hi[1] - 680) < .001f);
     r300_draw_free(&pkt);
+
+    /*
+     * A user clip plane must see the same W = 1 as the position does:
+     * plane (0, 0, 0, 1) makes the distance equal to W.
+     */
+    r300_state_write(&st, 0x2200, 1024);
+    r300_state_write(&st, 0x2208, 0);
+    r300_state_write(&st, 0x2208, 0);
+    r300_state_write(&st, 0x2208, 0);
+    r300_state_write(&st, 0x2208, 0x3f800000);
+    r300_state_write(&st, 0x221c, 1);
+    assert(r300_draw_build(&st, &arrays, 0x35, data, 3, no_read, NULL,
+                           &pkt, &err));
+    for (unsigned i = 0; i < pkt.num_verts; i++) {
+        assert(pkt.verts[i].ucp[0] == 1.0f);
+    }
+    r300_draw_free(&pkt);
     return 0;
 }
