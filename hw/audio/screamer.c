@@ -525,9 +525,8 @@ static uint64_t screamer_read(void *opaque, hwaddr addr, unsigned size)
             val = CODEC_STAT_MASK_VALID | ((val & 0xfff) << 4);
         } else {
             /* Return status register */
-            val = s->regs[addr] & ~0xff00;
-            val |= CODEC_STAT_MANUFACTURER_CRYSTAL | CODEC_STAT_AWACS_REVISION |
-                   CODEC_STAT_MASK_VALID;
+            val = CODEC_STAT_MANUFACTURER_CRYSTAL | CODEC_STAT_AWACS_REVISION |
+                  CODEC_STAT_MASK_VALID;
         }
         break;
     case CLIP_CNT_REG:
@@ -569,6 +568,8 @@ static void screamer_write(void *opaque, hwaddr addr,
         screamer_codec_write(s, codec_addr, val & 0xfff);
         break;
     case CODEC_STAT_REG:
+        /* Status is read-only */
+        break;
     case CLIP_CNT_REG:
     case BYTE_SWAP_REG:
         s->regs[addr] = val & 0xffffffff;

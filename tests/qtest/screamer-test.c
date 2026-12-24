@@ -57,9 +57,20 @@ static void test_readback(void)
     qtest_quit(qts);
 }
 
+static void test_status_read_only(void)
+{
+    QTestState *qts = start();
+
+    g_assert_cmphex(le_readl(qts, CODEC_STAT), ==, STAT_IDLE);
+    le_writel(qts, CODEC_STAT, 0xffffffff);
+    g_assert_cmphex(le_readl(qts, CODEC_STAT), ==, STAT_IDLE);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("screamer/codec-readback", test_readback);
+    qtest_add_func("screamer/status-read-only", test_status_read_only);
     return g_test_run();
 }
