@@ -12,6 +12,7 @@ mix two in one file: checkpatch is not applied to those, clang-tidy is.
 Exit status 1 if there is a finding.
 """
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -70,10 +71,15 @@ def tidy(diff, build):
          'DeprecatedOrUnsafeBufferHandling',
          '-extra-arg=-Wno-unknown-warning-option'],
         input=diff, text=True, capture_output=True).stdout
-    root = git('rev-parse', '--show-toplevel').strip() + '/'
+    root = os.path.realpath(git('rev-parse', '--show-toplevel').strip())
     for hit in re.finditer(r'^(\S+?):(\d+):\d+: (?:warning|error): (.*)$',
                            out, re.M):
-        yield hit[1].replace(root, ''), int(hit[2]), hit[3]
+        # Relative names are relative to the build folder.
+        path = os.path.realpath(os.path.join(build, hit[1]))
+        path = os.path.relpath(path, root)
+        # git knows nothing of generated or system files.
+        if not path.startswith('..') and git('ls-files', '--', path):
+            yield path, int(hit[2]), hit[3]
 
 
 def main():
@@ -93,10 +99,11 @@ def main():
                      for path, what, _ in EXCUSED)]
     if build:
         with open(f'{build}/compile_commands.json') as f:
-            built = {c['file'] for c in json.load(f)}
+            built = {os.path.realpath(os.path.join(c['directory'], c['file']))
+                     for c in json.load(f)}
         sources = [p for p in git('diff', '--name-only',
                                   f'{base}...HEAD').split()
-                   if p.endswith('.c') and f'../{p}' in built]
+                   if p.endswith('.c') and os.path.realpath(p) in built]
         if sources:
             found += tidy(git('diff', f'{base}...HEAD', '--', *sources), build)
     lines = {}
