@@ -182,6 +182,14 @@ static void screamer_pace_cb(void *opaque)
     s->pace_frac -= due * NANOSECONDS_PER_SECOND;
     due = MIN(due, (int64_t)s->rate / 20);    /* at most 50 ms after a stall */
 
+    /*
+     * Arm the next tick before moving data.  Completing a descriptor can
+     * start the next one synchronously, and pmac_screamer_tx() takes a timer
+     * that is not pending to mean the hardware was idle: it would clear
+     * pace_frac and lose the fraction of a frame carried over.
+     */
+    timer_mod(s->pace_timer, now + SCREAMER_PACE_NS);
+
     int moved = 0;
     while (due > 0 && s->io.len) {
         int n = pmac_screamer_tx_transfer(s, due);
@@ -211,9 +219,8 @@ static void screamer_pace_cb(void *opaque)
     if (moved) {
         s->pace_idle = 0;
     } else if (++s->pace_idle > 200) {      /* ~200 ms without DMA: stop */
-        return;
+        timer_del(s->pace_timer);
     }
-    timer_mod(s->pace_timer, now + SCREAMER_PACE_NS);
 }
 
 static void pmac_screamer_tx(DBDMA_io *io)

@@ -168,7 +168,13 @@ static void audio_be_set_active_out(AudioBackend *be, SWVoiceOut *sw, bool on)
     (void)be; (void)sw; (void)on;
 }
 static void warn_report(const char *fmt, ...) { (void)fmt; }
-static void timer_mod(QEMUTimer *t, int64_t when) { (void)t; (void)when; }
+static bool timer_armed;
+static void timer_mod(QEMUTimer *t, int64_t when)
+{
+    (void)t; (void)when;
+    timer_armed = true;
+}
+static void timer_del(QEMUTimer *t) { (void)t; timer_armed = false; }
 
 static int audio_be_write_calls;
 static int audio_be_write(AudioBackend *be, SWVoiceOut *sw, const void *buf, int size)
@@ -321,6 +327,49 @@ static void run_reprime_threshold_after_reopen(void)
     assert(audio_be_write_calls > 0 && "should resume playback once primed");
 }
 
+static int completions;
+static void dma_ended_check_timer(DBDMA_io *io)
+{
+    /*
+     * DBDMA can start the next descriptor from inside dma_end.  The TX entry
+     * point takes a timer that is not pending to mean the hardware was idle,
+     * and clears pace_frac, so the timer has to be armed by now.
+     */
+    assert(timer_armed && "pace timer not armed when a descriptor completes");
+    completions++;
+    io->is_last = 1;
+}
+
+static void run_timer_armed_across_completion(void)
+{
+    ScreamerState s;
+    memset(&s, 0, sizeof(s));
+    s.rate = 44100;
+    screamer_update_settings(&s);
+
+    s.io.len = 100 << s.shift;
+    s.io.addr = 0x4000;
+    s.io.dma_end = dma_ended_check_timer;
+
+    fake_now = 0;
+    int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000;
+    for (int i = 0; i < 20 && s.io.len > 0; i++) {
+        fake_now += tick_ns;
+        timer_armed = false;            /* a dispatched timer is not pending */
+        screamer_pace_cb(&s);
+        assert(timer_armed);
+    }
+    assert(completions == 1);
+
+    /* With no DMA for ~200 ms the pacer has to stop. */
+    for (int i = 0; i < 300; i++) {
+        fake_now += tick_ns;
+        timer_armed = false;
+        screamer_pace_cb(&s);
+    }
+    assert(!timer_armed && "pace timer still running with no DMA");
+}
+
 int main(void)
 {
     /* Bigger than SCREAMER_RING_FRAMES (8192) worth of stereo 16-bit frames,
@@ -339,6 +388,9 @@ int main(void)
 
     run_reprime_threshold_after_reopen();
     puts("screamer: reopened voice re-primes before resuming: PASS");
+
+    run_timer_armed_across_completion();
+    puts("screamer: pace timer stays armed across a DMA completion: PASS");
 
     return 0;
 }
