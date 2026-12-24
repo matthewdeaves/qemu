@@ -35,10 +35,19 @@ R300 = os.path.join(ROOT, 'hw/display/r300')
 SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c']
 # Each program runs once per mutant.  test_cache fills the shader cache twice
 # over, so the programs are built with a small one.
-TESTS = ['test_pvs', 'test_us', 'test_pm4_framing', 'test_state_ports',
-         'test_us_alu', 'test_draw', 'test_features', 'test_upload',
-         'test_clear', 'test_vs_build', 'test_writeback',
-         'test_panther_resolve', 'test_limits', 'test_pvs_ref', 'test_cache']
+TESTS = ['test_pvs', 'test_us', 'test_pm4_framing', 'test_us_alu',
+         'test_pvs_ref', 'test_state_ports', 'test_draw', 'test_features',
+         'test_upload', 'test_clear', 'test_vs_build', 'test_writeback',
+         'test_panther_resolve', 'test_limits', 'test_cache']
+# What a program is there to test; the other sources are linked without
+# mutants, which spares running those it would never reach.  Not listed: all.
+TESTS_OF = {
+    'test_pvs': ['r300_pvs.c'],
+    'test_pvs_ref': ['r300_pvs.c'],
+    'test_us': ['r300_us.c', 'r300_state.c'],
+    'test_us_alu': ['r300_us.c', 'r300_state.c'],
+    'test_pm4_framing': [],
+}
 # Tests of plain C that lives in headers, one source file each
 HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c']
 MUTATE = """mutators: [%s]
@@ -77,14 +86,18 @@ def main():
           '-DR300_US_CACHE_MAX=40', '-ffp-contract=off',
           '-fsanitize=address,bounds', '-fno-sanitize-recover=all',
           '-fpass-plugin=/usr/lib/mull-ir-frontend-19']
-    objects = []
+    mutated, plain = {}, {}
     for source in SOURCES:
-        objects.append(os.path.join(out, source + '.o'))
-        subprocess.check_call(cc + ['-c', os.path.join(R300, source),
-                                    '-o', objects[-1]])
+        for objects, flags in ((mutated, cc), (plain, cc[:-1])):
+            objects[source] = os.path.join(out, '%s%s.o' % (
+                source, '' if flags is cc else '.plain'))
+            subprocess.check_call(flags + ['-c', os.path.join(R300, source),
+                                           '-o', objects[source]])
     programs = []
     for name in TESTS:
         programs.append(os.path.join(out, name))
+        objects = [mutated[s] if s in TESTS_OF.get(name, SOURCES) else plain[s]
+                   for s in SOURCES]
         subprocess.check_call(
             cc + [os.path.join(ROOT, 'tests/r300', name + '.c'), *objects,
                   '-lm', '-o', programs[-1]])
