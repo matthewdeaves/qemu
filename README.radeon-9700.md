@@ -113,7 +113,7 @@ The branch also changes things every PowerPC guest sees:
 |---|---|
 | Mac OS X with the card and no Metal (every Linux host) stops at the grey start-up screen. Tiger's log goes quiet after a few thousand draws with the software renderer, which draws only textured quads; it was the same before the latest device fixes, and the cause is not known. | Use `-vga std` |
 | The command ring or an indirect buffer can be lost, after which a game freezes (seen with long 3D sessions). QEMU prints `IB lost diag` or `RING lost diag`. | Restart the guest; see [the notes](docs/radeon/notes.md) |
-| Tiger's System Profiler says VRAM (Total) 256 MB for a 128 MB card. The guest's registry has `VRAM,totalsize` 128 MB and BAR0 (256 MB) is the same 128 MB twice, one aperture after the other. What the driver doubles is not yet known. | Nothing seen to go wrong with it |
+| Tiger's System Profiler says VRAM (Total) 256 MB for a 128 MB card. The guest's registry has `VRAM,totalsize` 128 MB and BAR0 (256 MB) is the same 128 MB twice, one aperture after the other. A likely cause, untested: the card's `HOST_PATH_CNTL` always reads with bit 23 set, which Linux names `HDP_APER_CNTL` and takes to mean that the CPU reaches twice `CONFIG_APER_SIZE` (here 2 x 128 MB). To try on a Mac with Metal: read the register without the forced bit (`hw/display/ppc_mac_gpu.c`). | Nothing seen to go wrong with it |
 | Mac OS 9's System Profiler calls the card "Built-in display card". | Cosmetic |
 | Mac OS 9 starts at `-g`'s size and then changes to the size saved on its disk (standard VGA does the same). | Choose the size in the Monitors control panel |
 | Guest screenshots of 3D content come out wrong | Take the picture on the host |
