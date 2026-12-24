@@ -37,17 +37,6 @@
 #  define LOG_BATS(...) do { } while (0)
 #endif
 
-static target_ulong hash32_bat_size(int mmu_idx,
-                                    target_ulong batu, target_ulong batl)
-{
-    if ((mmuidx_pr(mmu_idx) && !(batu & BATU32_VP))
-        || (!mmuidx_pr(mmu_idx) && !(batu & BATU32_VS))) {
-        return 0;
-    }
-
-    return BATU32_BEPI & ~((batu & BATU32_BL) << 15);
-}
-
 static hwaddr ppc_hash32_bat_lookup(PowerPCCPU *cpu, target_ulong ea,
                                     MMUAccessType access_type, int *prot,
                                     int mmu_idx)
@@ -69,16 +58,13 @@ static hwaddr ppc_hash32_bat_lookup(PowerPCCPU *cpu, target_ulong ea,
     for (i = 0; i < env->nb_BATs; i++) {
         target_ulong batu = BATut[i];
         target_ulong batl = BATlt[i];
-        target_ulong mask;
+        target_ulong raddr;
 
-        mask = hash32_bat_size(mmu_idx, batu, batl);
         LOG_BATS("%s: %cBAT%d v " TARGET_FMT_lx " BATu " TARGET_FMT_lx
                  " BATl " TARGET_FMT_lx "\n", __func__,
                  ifetch ? 'I' : 'D', i, ea, batu, batl);
 
-        if (mask && ((ea & mask) == (batu & BATU32_BEPI))) {
-            hwaddr raddr = (batl & mask) | (ea & ~mask);
-
+        if (ppc_bat_translate(batu, batl, mmuidx_pr(mmu_idx), ea, &raddr)) {
             *prot = ppc_hash32_bat_prot(batu, batl);
 
             return raddr & TARGET_PAGE_MASK;

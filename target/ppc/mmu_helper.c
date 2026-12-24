@@ -152,19 +152,16 @@ static inline void do_invalidate_BAT(CPUPPCState *env, target_ulong BATu,
     CPUState *cs = env_cpu(env);
     target_ulong base, end, page;
 
-    /* A BAT that is valid for neither state has nothing cached to drop */
-    if (!(BATu & (BATU32_VS | BATU32_VP))) {
+    switch (ppc_bat_flush_range(BATu, mask, TARGET_PAGE_BITS, &base, &end)) {
+    case PPC_BAT_FLUSH_NOTHING:
         return;
-    }
-
-    base = BATu & ~0x0001FFFF;
-    end = base + mask + 0x00020000;
-    if (((end - base) >> TARGET_PAGE_BITS) > 1024) {
-        /* Flushing 1024 4K pages is slower than a complete flush */
+    case PPC_BAT_FLUSH_ALL:
         qemu_log_mask(CPU_LOG_MMU, "Flush all BATs\n");
         tlb_flush(cs);
         qemu_log_mask(CPU_LOG_MMU, "Flush done\n");
         return;
+    case PPC_BAT_FLUSH_PAGES:
+        break;
     }
     qemu_log_mask(CPU_LOG_MMU, "Flush BAT from " TARGET_FMT_lx
                   " to " TARGET_FMT_lx " (" TARGET_FMT_lx ")\n",
@@ -215,7 +212,7 @@ void HELPER(store_ibatu)(CPUPPCState *env, uint32_t nr, target_ulong value)
         bool whole = bat_flush_whole(env, env->IBAT[0][nr], value);
 
         /* The old mapping's size is the old value's block length */
-        mask = (env->IBAT[0][nr] << 15) & 0x0FFE0000UL;
+        mask = ppc_bat_block_mask(env->IBAT[0][nr]);
 #if !defined(FLUSH_ALL_TLBS)
         if (!whole) {
             do_invalidate_BAT(env, env->IBAT[0][nr], mask);
@@ -225,11 +222,9 @@ void HELPER(store_ibatu)(CPUPPCState *env, uint32_t nr, target_ulong value)
          * When storing valid upper BAT, mask BEPI and BRPN and
          * invalidate all TLBs covered by this BAT
          */
-        mask = (value << 15) & 0x0FFE0000UL;
-        env->IBAT[0][nr] = (value & 0x00001FFFUL) |
-            (value & ~0x0001FFFFUL & ~mask);
-        env->IBAT[1][nr] = (env->IBAT[1][nr] & 0x0000007B) |
-            (env->IBAT[1][nr] & ~0x0001FFFF & ~mask);
+        mask = ppc_bat_block_mask(value);
+        env->IBAT[0][nr] = ppc_bat_store_upper(value);
+        env->IBAT[1][nr] = ppc_bat_store_lower(env->IBAT[1][nr], value);
 #if !defined(FLUSH_ALL_TLBS)
         if (!whole) {
             do_invalidate_BAT(env, env->IBAT[0][nr], mask);
@@ -255,7 +250,7 @@ void HELPER(store_dbatu)(CPUPPCState *env, uint32_t nr, target_ulong value)
         bool whole = bat_flush_whole(env, env->DBAT[0][nr], value);
 
         /* The old mapping's size is the old value's block length */
-        mask = (env->DBAT[0][nr] << 15) & 0x0FFE0000UL;
+        mask = ppc_bat_block_mask(env->DBAT[0][nr]);
 #if !defined(FLUSH_ALL_TLBS)
         if (!whole) {
             do_invalidate_BAT(env, env->DBAT[0][nr], mask);
@@ -265,11 +260,9 @@ void HELPER(store_dbatu)(CPUPPCState *env, uint32_t nr, target_ulong value)
          * When storing valid upper BAT, mask BEPI and BRPN and
          * invalidate all TLBs covered by this BAT
          */
-        mask = (value << 15) & 0x0FFE0000UL;
-        env->DBAT[0][nr] = (value & 0x00001FFFUL) |
-            (value & ~0x0001FFFFUL & ~mask);
-        env->DBAT[1][nr] = (env->DBAT[1][nr] & 0x0000007B) |
-            (env->DBAT[1][nr] & ~0x0001FFFF & ~mask);
+        mask = ppc_bat_block_mask(value);
+        env->DBAT[0][nr] = ppc_bat_store_upper(value);
+        env->DBAT[1][nr] = ppc_bat_store_lower(env->DBAT[1][nr], value);
 #if !defined(FLUSH_ALL_TLBS)
         if (!whole) {
             do_invalidate_BAT(env, env->DBAT[0][nr], mask);
