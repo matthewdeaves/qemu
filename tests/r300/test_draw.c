@@ -1,5 +1,6 @@
 /* Assemble the first Quartz Extreme draw captured from Tiger. */
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "../../hw/display/r300/r300_draw.h"
@@ -13,6 +14,7 @@ int main(void)
     char line[256];
     int mode = 0;
 
+    assert(f);
     r300_state_reset(&st);
     while (fgets(line, sizeof(line), f)) {
         unsigned a, v, i, d[4];
@@ -39,24 +41,41 @@ int main(void)
     const char *err;
     bool ok = r300_draw_build(&st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err);
     if (!ok) { printf("build failed: %s\n", err); return 1; }
-    printf("rt %08x pitch %u %ux%u fmt %u scissor %u,%u-%u,%u warn %x verts %u cls %u\n",
-           p.rt_gpu_addr, p.rt_pitch, p.rt_width, p.rt_height, p.rt_format,
-           p.scissor[0], p.scissor[1], p.scissor[2], p.scissor[3], p.warn,
-           p.num_verts, p.prim_class);
+    /* The values of the captured draw: an 800x600 window of an 832 pitch
+     * target, the quad as two triangles, one 256x256 texture. */
+    assert(p.rt_gpu_addr == 0x001ee000 && p.rt_pitch == 832);
+    assert(p.rt_width == 832 && p.rt_height == 600 && p.rt_format == 6);
+    assert(p.scissor[0] == 0 && p.scissor[1] == 0);
+    assert(p.scissor[2] == 800 && p.scissor[3] == 600);
+    assert(p.warn == 0 && p.num_verts == 6 && p.prim_class == 0);
+    static const float corner[4][2] = {
+        { 0, 0 }, { 256, 0 }, { 256, 256 }, { 0, 256 },
+    };
+    static const float colour[4][4] = {
+        { 0, 0, 0, 1 }, { 1, 0, 0, 1 }, { 1, 1, 0, 1 }, { 0, 1, 0, 1 },
+    };
+    static const int order[6] = { 0, 1, 2, 0, 2, 3 };
     for (unsigned i = 0; i < p.num_verts; i++) {
         R300Vertex *v = &p.verts[i];
         float wx = (v->pos[0] / v->pos[3] + 1) * p.rt_width / 2;
         float wy = (1 - v->pos[1] / v->pos[3]) * p.rt_height / 2;
-        printf(" v%u win(%.1f,%.1f) col(%.2f %.2f %.2f %.2f) tc(%.3f %.3f %.3f %.3f)\n", i, wx, wy,
-               v->v[0][0], v->v[0][1], v->v[0][2], v->v[0][3],
-               v->v[1][0], v->v[1][1], v->v[1][2], v->v[1][3]);
+        assert(fabsf(wx - corner[order[i]][0]) < 0.01f);
+        assert(fabsf(wy - corner[order[i]][1]) < 0.01f);
+        for (int c = 0; c < 4; c++) {
+            assert(v->v[0][c] == colour[order[i]][c]);
+            assert(v->v[1][c] == 1.0f);
+        }
     }
-    printf("tex0 bound %d addr %08x %ux%u pitch %u swz %u%u%u%u swap %u out_sel %u%u%u%u rtswap %u\n",
-           p.tex[0].bound, p.tex[0].gpu_addr, p.tex[0].width, p.tex[0].height,
-           p.tex[0].pitch_bytes, p.uniforms.tex_swz[0][0], p.uniforms.tex_swz[0][1],
-           p.uniforms.tex_swz[0][2], p.uniforms.tex_swz[0][3], p.uniforms.tex_info[0][1],
-           p.uniforms.out_sel[0], p.uniforms.out_sel[1], p.uniforms.out_sel[2],
-           p.uniforms.out_sel[3], p.uniforms.rt_swap32);
+    assert(p.tex[0].bound && p.tex[0].gpu_addr == 0x003dc000);
+    assert(p.tex[0].width == 256 && p.tex[0].height == 256);
+    assert(p.tex[0].pitch_bytes == 1024);
+    static const unsigned swz[4] = { 2, 1, 0, 5 }, out_sel[4] = { 3, 2, 1, 0 };
+    for (int c = 0; c < 4; c++) {
+        assert(p.uniforms.tex_swz[0][c] == swz[c]);
+        assert(p.uniforms.out_sel[c] == out_sel[c]);
+    }
+    assert(p.uniforms.tex_info[0][1] == 1 && p.uniforms.rt_swap32 == 1);
+    printf("Quartz Extreme quad: PASS\n");
     r300_draw_free(&p);
     return 0;
 }
