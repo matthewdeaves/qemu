@@ -87,12 +87,7 @@ def run_image(img, out, strict):
                          stdout=subprocess.DEVNULL, env=env)
     try:
         mon = vmx.Monitor(sock)
-        for _ in range(2400):
-            if mon.words(STATUS, 1) == [0x46505431]:
-                break
-            time.sleep(0.25)
-        else:
-            sys.exit('test did not finish')
+        vmx.wait_for(mon, STATUS, 0x46505431, STATUS + 5 * 4)
         status = mon.words(STATUS, 5)
         ticks = mon.words(BENCH, len(BENCHES))
         mon.cmd(f'pmemsave {RECORDS:#x} {SIZE:#x} "{dump}"')

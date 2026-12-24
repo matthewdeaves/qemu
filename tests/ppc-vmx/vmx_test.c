@@ -10,6 +10,7 @@
  *   +0  magic 'VMXT' once finished
  *   +4  checks run            +8  failures
  *   +12 failures per op (NOPS words)
+ *   +0x7fc a count that goes up while the image works, for run.py
  *   +0x100 first MAXLOG failures: op, iteration, a, b, c, got, expected
  *   +0x800 benchmark: timebase ticks per op for BENCH_ITERS iterations
  *   +0x1000 DIFF_OPS * 2 hashes (NJ=0, NJ=1) of every float op's exact
@@ -59,6 +60,7 @@ enum {
 };
 
 static volatile uint32_t *const res = (volatile uint32_t *)RESULTS;
+#define BEAT        0x1ff           /* res[]: see above */
 
 void *memcpy(void *d, const void *s, unsigned long n)
 {
@@ -671,6 +673,7 @@ static void diff_phase(uint32_t *seed)
                     h = fnv(h, r.w[i]);
                 }
                 h = fnv(h, vscr_word());
+                res[BEAT]++;
             }
             res[0x400 + nj * DIFF_OPS + op] = h;
         }
@@ -695,6 +698,7 @@ static void bench(void)
                      : "+v"(a.v) : "v"(b.v), "v"(c.v));
     }
     res[0x200] = tb() - t0;
+    res[BEAT]++;
 
     t0 = tb();
     for (i = 0; i < BENCH_ITERS; i++) {
@@ -703,6 +707,7 @@ static void bench(void)
                      : "+v"(a.v) : "v"(b.v));
     }
     res[0x201] = tb() - t0;
+    res[BEAT]++;
 
     t0 = tb();
     for (i = 0; i < BENCH_ITERS; i++) {
@@ -711,6 +716,7 @@ static void bench(void)
                      : "+v"(a.v) : "v"(b.v), "v"(c.v));
     }
     res[0x202] = tb() - t0;
+    res[BEAT]++;
 
     t0 = tb();
     for (i = 0; i < BENCH_ITERS; i++) {
@@ -719,6 +725,7 @@ static void bench(void)
                      : "+v"(a.v) : "v"(b.v));
     }
     res[0x203] = tb() - t0;
+    res[BEAT]++;
 
     /* 0.5f, 1.0f, 0.25f: stays finite and normal. */
     a.w[0] = a.w[1] = a.w[2] = a.w[3] = 0x3f000000;
@@ -764,6 +771,7 @@ int main(void)
             }
             bad |= gs != es;
             checks++;
+            res[BEAT]++;
             if (bad) {
                 fails++;
                 res[3 + op]++;

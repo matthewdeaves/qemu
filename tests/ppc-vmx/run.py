@@ -26,6 +26,7 @@ DIFF_OPS = ['vaddfp', 'vsubfp', 'vmaxfp', 'vminfp', 'vmaddfp', 'vnmsubfp',
             'vrefp', 'vrsqrtefp', 'vcfsx', 'vcfux', 'vctsxs', 'vctuxs']
 HASHES = 0x11000
 RESULTS = 0x10000
+BEAT = RESULTS + 0x7fc
 OPS = """vperm vperm(d=a) vperm(d=c) vperm(a=b) vsldoi vsldoi(d=b)
 vmrghb vmrghh vmrghw vmrglb vmrglh vmrglw
 vpkuhum vpkuwum vpkuhus vpkuwus vpkshus vpkswus vpkshss vpkswss
@@ -96,6 +97,20 @@ class Monitor:
         return [int(x, 16) for x in re.findall(r'0x([0-9a-f]{8})(?!:)', out)][:n]
 
 
+def wait_for(mon, done, magic, beat, silence=60):
+    """Wait for the image to finish.  A slow host may take as long as it
+    likes, as long as the image's count of work keeps going up."""
+    last, since = None, time.monotonic()
+    while mon.words(done, 1) != [magic]:
+        now = mon.words(beat, 1)
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since > silence:
+            sys.exit(f'test did not finish: no progress in {silence} s '
+                     f'(count {now})')
+        time.sleep(0.25)
+
+
 def run_image(img, out, host=None):
     """Run the image; print results; return (failures, hashes)."""
     sock = os.path.join(out, 'mon.sock')
@@ -110,12 +125,7 @@ def run_image(img, out, host=None):
                          stdout=subprocess.DEVNULL, env=env)
     try:
         mon = Monitor(sock)
-        for _ in range(600):
-            if mon.words(RESULTS, 1) == [0x564d5854]:
-                break
-            time.sleep(0.25)
-        else:
-            sys.exit('test did not finish')
+        wait_for(mon, RESULTS, 0x564d5854, BEAT)
         head = mon.words(RESULTS, 3 + len(OPS))
         checks, fails = head[1], head[2]
         for name, n in zip(OPS, head[3:]):

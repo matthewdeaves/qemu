@@ -18,7 +18,9 @@
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
-#define STATUS   ((volatile u32 *)0x00010000)  /* magic, lfs, stfs, lmw, stmw */
+/* magic, lfs, stfs, lmw, stmw, a count that goes up while at work */
+#define STATUS   ((volatile u32 *)0x00010000)
+#define BEAT     STATUS[5]
 #define BENCH    ((volatile u32 *)0x00010100)
 #define RECORDS  ((u32 *)0x01000000)           /* result hi, lo, FPSCR */
 #define CASES    40000                         /* per operation and state */
@@ -188,6 +190,8 @@ static void arithmetic(void)
     for (u32 i = 0; i < CASES; i++) {
         u64 a, b, c;
 
+        BEAT++;
+
         if (i < NSPECIAL * NSPECIAL) {
             a = special[i / NSPECIAL];
             b = special[i % NSPECIAL];
@@ -291,6 +295,7 @@ static void sequences(void)
         u32 what = (u32)rnd() % 32;
         u32 r = (u32)rnd();
 
+        BEAT++;
         rec[0] = rec[1] = rec[2] = 0;
         switch (what) {
         case 0:
@@ -371,6 +376,7 @@ static void conversions(void)
     u32 lfs = 0, stfs = 0;
 
     for (u32 top = 0; top < 512; top++) {       /* sign and exponent */
+        BEAT++;
         for (u32 n = 0; n < 512; n++) {
             u32 frac = n < 24 ? 1u << n : n < 26 ? (n - 24) * 0x7fffff
                                         : (u32)rnd() & 0x7fffff;
@@ -378,6 +384,7 @@ static void conversions(void)
         }
     }
     for (u32 top = 0; top < 4096; top++) {
+        BEAT++;
         for (u32 n = 0; n < 64; n++) {
             u64 frac = n < 52 ? 1ULL << n : n == 52 ? 0 : rnd();
             stfs += check_stfs(((u64)top << 52) |
@@ -395,6 +402,7 @@ static void multiple(void)
     u32 lmw = 0, stmw = 0;
 
     for (u32 pass = 0; pass < 64; pass++) {
+        BEAT++;
         for (u32 d = 5; d < 32; d++) {
             u32 off = pass & 7, n = 32 - d;
 
@@ -442,6 +450,7 @@ static void bench(void)
                      : "ctr", "fr0", "fr1", "fr2", "fr3", "fr4", "fr5", "fr6",
                        "fr7", "memory");
     BENCH[0] = ticks() - t;
+    BEAT++;
 
     t = ticks();
     __asm__ volatile("mtctr %0\n"
@@ -450,6 +459,7 @@ static void bench(void)
                      :: "r"(ROUNDS), "b"(src)
                      : "ctr", "fr1", "fr2", "memory");
     BENCH[1] = ticks() - t;
+    BEAT++;
 
     t = ticks();
     for (u32 i = 0; i < ROUNDS / 4; i++) {
