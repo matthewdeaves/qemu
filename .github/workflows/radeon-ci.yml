@@ -96,13 +96,20 @@ jobs:
 
       # A build that runs on a Mac without Homebrew, for tests on real Metal.
       - name: Package
+        timeout-minutes: 5
         run: |
           brew install dylibbundler </dev/null
           sh scripts/radeon-package.sh "$PWD/radeon-qemu"
+
+      # Kept when the checks fail too: a fault may only show on another Mac.
+      - name: Pack
+        if: always() && hashFiles('radeon-qemu/SOURCE.txt') != ''
+        run: |
           tar -czf radeon-qemu.tar.gz radeon-qemu
           shasum -a 256 radeon-qemu.tar.gz
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && hashFiles('radeon-qemu.tar.gz') != ''
         with:
           name: radeon-qemu-macos
           path: radeon-qemu.tar.gz
