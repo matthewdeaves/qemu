@@ -1,0 +1,2 @@
+# Surviving mutants that tests/mutants.py leaves out of the score.
+# file <tab> mutator <tab> column in the stripped line <tab> line <tab> reason

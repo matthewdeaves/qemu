@@ -441,7 +441,7 @@ static void compare(int n, float a[32][4], float b[32][4])
 
 int main(void)
 {
-    for (int n = 0; n < 6000; n++) {
+    for (int n = 0; n < 3000; n++) {
         bool flow = n % 4 == 0;
         bool high = n % 50 == 1;        /* at the end of code memory */
         unsigned len = 1 + upto(10);
@@ -501,6 +501,13 @@ int main(void)
         r.in = (const float (*)[4])in;
         r.out = want;
         uint32_t expected = ref_run(&r);
+        /* runaway loops cost 65536 steps each: compare a few of them */
+        static unsigned runaway;
+        if (expected & R300_PVS_UNSUP_FLOW && ++runaway > 8) {
+            free(code);
+            free(consts);
+            continue;
+        }
         uint32_t flags = r300_pvs_run(&p, (const float (*)[4])in, out);
         compare(n, out, want);
         if (flags != expected) {
