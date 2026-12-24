@@ -57,8 +57,8 @@ static float run(const uint32_t *code, unsigned n, float a0)
     return r;
 }
 
-/* A0.x = i0.y */
-#define LOAD_A0 DST(D_A0, 0), (SRC(INPUT, 0) & ~(7u << 13)) | (1u << 13), ZERO, 0
+/* The source of "A0.x = i0.y": the second input component. */
+#define I0_Y ((SRC(INPUT, 0) & ~(7u << 13)) | (1u << 13))
 
 static void pvs_sources(void)
 {
@@ -92,7 +92,7 @@ static void pvs_sources(void)
 
         /* The same through A0: index 0 + a0.x. */
         const uint32_t rel[] = {
-            LOAD_A0,
+            DST(D_A0, 0), I0_Y, ZERO, 0,
             DST(D_OUT, 0), SRC(type, 0) | REL, ZERO, 0,
         };
         memcpy(&code[16], rel, sizeof(rel));
@@ -120,12 +120,12 @@ static void pvs_destinations(void)
              */
             const uint32_t code[] = {
                 DST(D_ALT, 0), SRC(CONST, 1), ZERO, 0,
-                LOAD_A0,
+                DST(D_A0, 0), I0_Y, ZERO, 0,
                 DST(file[f].type, 0) | DREL, SRC(CONST, 0), ZERO, 0,
                 DST(D_OUT, 0), SRC(ALT, 0), ZERO, 0,
             };
             const uint32_t a0[] = {
-                LOAD_A0,
+                DST(D_A0, 0), I0_Y, ZERO, 0,
                 DST(file[f].type, 0) | DREL, SRC(CONST, 0), ZERO, 0,
                 DST(D_OUT, 0), SRC(INPUT, 0) | REL, ZERO, 0,
             };
