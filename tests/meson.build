@@ -84,6 +84,7 @@ if 'CONFIG_TCG' in config_all_accel
 endif
 
 subdir('audio')
+subdir('r300')
 subdir('unit')
 subdir('qapi-schema')
 subdir('qtest')

@@ -1,0 +1,53 @@
+# Offline tests of the ati-radeon-9700 and Screamer device code and of the
+# PowerPC host-FPU fast path.  None of them needs a guest image, Metal or a
+# PowerPC compiler; tests/r300/metal.sh has the ones that need Metal.
+# test_debug_switches.py also compares the switch table with the README.
+
+if not config_all_devices.has_key('CONFIG_PPC_MAC_GPU')
+  subdir_done()
+endif
+
+r300_dir = '../../hw/display/r300'
+libr300_test = static_library('r300-test',
+  files(r300_dir / 'r300_state.c', r300_dir / 'r300_pvs.c',
+        r300_dir / 'r300_us.c', r300_dir / 'r300_draw.c'),
+  build_by_default: false)
+libm = cc.find_library('m', required: false)
+
+foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
+                'test_upload', 'test_clear', 'test_vs_build',
+                'test_writeback', 'test_state_ports',
+                'test_panther_resolve', 'test_cache']
+  exe = executable(name, files(name + '.c'), link_with: libr300_test,
+                   dependencies: libm, build_by_default: false)
+  # MallocPreScribble: macOS fills new allocations, so a scratch array that
+  # is read before it is written shows up.
+  env = environment({'MallocPreScribble': '1'})
+  if name == 'test_vs_build'
+    env.unset('R300_CPU_VS')
+    test(name + '-cpu', exe, env: {'MallocPreScribble': '1', 'R300_CPU_VS': '1'},
+         workdir: meson.current_source_dir(), suite: ['unit', 'r300'])
+  endif
+  # some read their register dump from this folder
+  # test_cache translates thousands of programs
+  test(name, exe, env: env, workdir: meson.current_source_dir(),
+       timeout: 120, suite: ['unit', 'r300'])
+endforeach
+
+# These cut the function under test out of the device source and compile it.
+host_cc = ' '.join(cc.cmd_array())
+foreach name : ['test_cp_reads', 'test_pm4_ring', 'test_pm4_ring_flow',
+                'test_pm4_ib', 'test_2d_packet_headers',
+                'test_texview_bounds', 'test_debug_switches']
+  test(name, python, args: files(name + '.py'), env: {'CC': host_cc},
+       suite: ['unit', 'r300'])
+endforeach
+test('test_screamer_no_voice', python,
+     args: files('../audio/test_screamer_no_voice.py'), env: {'CC': host_cc},
+     suite: ['unit', 'r300'])
+
+test('fastfp_test',
+     executable('fastfp_test', files('../ppc-fp/fastfp_test.c'),
+                include_directories: include_directories('../../target/ppc'),
+                dependencies: libm, build_by_default: false),
+     suite: ['unit', 'r300'])
