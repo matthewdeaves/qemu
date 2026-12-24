@@ -141,6 +141,25 @@ static void pvs_destinations(void)
 }
 
 /* Instructions past the 256 the card has are neither read nor run. */
+/* A temporary register past the file does not make the file longer. */
+static void pvs_temp_count(void)
+{
+    static R300PVSPrepared prepared;
+
+    for (int past = 0; past < 2; past++) {
+        const uint32_t code[8] = {
+            DST(D_OUT, 0), SRC(TEMP, R300_PVS_NUM_TEMPS - 1 + past), ZERO, 0,
+            DST(D_OUT, 1), SRC(ALT, R300_PVS_NUM_ALT_TEMPS - 1 + past), ZERO, 0,
+        };
+        R300PVSProgram p = { code, 0, 1, NULL, NCONST - 1 };
+
+        r300_pvs_prepare(&prepared, &p);
+        assert(past ? prepared.num_temps <= 1 :
+                      prepared.num_temps == R300_PVS_NUM_TEMPS);
+        assert(prepared.num_alt == (past ? 0 : R300_PVS_NUM_ALT_TEMPS));
+    }
+}
+
 static void pvs_code_end(void)
 {
     uint32_t *code = calloc(R300_PVS_MAX_INSTS, 16);
@@ -316,6 +335,7 @@ int main(void)
 {
     pvs_sources();
     pvs_destinations();
+    pvs_temp_count();
     pvs_code_end();
     pvs_msl();
     assembly();

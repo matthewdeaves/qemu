@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../hw/display/r300/r300_draw.h"
 
@@ -54,6 +55,25 @@ static void shader_names(R300State *st, const uint32_t *pkt3)
            !strstr(p.vs_msl, "o255"));
     r300_draw_free(&p);
     st->gpu_vs = false;
+}
+
+/*
+ * The shader text for the draw, for the caller to look into; NULL when the
+ * vertex program is left to the CPU.
+ */
+static char *shader(R300State *st, const uint32_t *pkt3)
+{
+    R300Arrays arr = { 0 };
+    R300DrawPacket p;
+    const char *err;
+    char *msl;
+
+    st->gpu_vs = true;
+    assert(r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err));
+    msl = p.vs_msl ? strdup(p.vs_msl) : NULL;
+    r300_draw_free(&p);
+    st->gpu_vs = false;
+    return msl;
 }
 
 /*
@@ -111,6 +131,17 @@ static void selectors(R300State *st, const uint32_t *pkt3)
     assert(r300_draw_build(st, &arr, 0x35, points, 49, no_read, NULL, &p, &err));
     assert(p.num_verts && p.verts[0].v[0][2] == 0 && p.verts[0].v[0][3] == 1);
     r300_draw_free(&p);
+    assert(nscal >= 3);
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x4310 + 4 * i, (nscal - 3) | (04444u << 13));
+    }
+    assert(r300_draw_build(st, &arr, 0x35, points, 49, no_read, NULL, &p, &err));
+    for (unsigned i = 0; i < p.num_verts; i++) {
+        for (int c = 0; c < 4; c++) {
+            assert(p.verts[i].v[0][c] == 0);
+        }
+    }
+    r300_draw_free(&p);
     /* Fog from W (GB_SELECT 4) is not a fifth colour. */
     r300_state_write(st, 0x4BC0, 1);
     r300_state_write(st, 0x401C, 4);
@@ -128,6 +159,39 @@ static void selectors(R300State *st, const uint32_t *pkt3)
     if (r300_draw_build(st, &arr, 0x35, pkt3, 49, no_read, NULL, &p, &err)) {
         r300_draw_free(&p);
     }
+    /*
+     * Component selector 4 is the constant zero even where a fifth scalar
+     * exists, in the shader text too.  A varying the rasterizer does not
+     * route is all zero.
+     */
+    char *msl;
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x4310 + 4 * i, 04444u << 13);
+    }
+    msl = shader(st, pkt3);
+    assert(msl && strstr(msl, "o.v0 = float4(0.0f, 0.0f, 0.0f, 0.0f)") &&
+           strstr(msl, "o.v7 = float4(0.0f);"));
+    free(msl);
+    /* As a colour, format RGBA from colour 0: its first channel is read. */
+    for (int i = 0; i < 8; i++) {
+        r300_state_write(st, 0x4310 + 4 * i, 0);
+    }
+    r300_state_write(st, 0x4304, 0);
+    r300_state_write(st, 0x4330, 1u << 14);
+    msl = shader(st, pkt3);
+    assert(msl && strstr(msl, "col0.x") && strstr(msl, "o.v1 = float4(0.0f);"));
+    free(msl);
+    /*
+     * The vertex program's last instruction: the same as the first is a
+     * program of one; one past the program store is none.
+     */
+    r300_state_write(st, 0x22D0, 0);
+    msl = shader(st, pkt3);
+    assert(msl);
+    free(msl);
+    r300_state_write(st, 0x22D0, 256u << 20);
+    msl = shader(st, pkt3);
+    assert(!msl);
 }
 
 int main(void)
