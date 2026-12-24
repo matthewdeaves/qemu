@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Put the finished macOS build into a folder that runs without Homebrew:
 #   scripts/radeon-package.sh DIR
 # Needs dylibbundler.  Run from the source tree after make.
@@ -12,7 +13,8 @@ cp build/qemu-system-ppc build/qemu-img "$out/bin/"
 cp -R pc-bios "$out/share/qemu"
 cp COPYING LICENSE tests/radeon/metal-boot.sh "$out/"
 {
-    echo "Source: https://github.com/matthewdeaves/qemu commit $(git rev-parse HEAD)"
+    echo "Source: https://github.com/matthewdeaves/qemu" \
+        "commit $(git rev-parse HEAD)"
     echo "Libraries in libs/ come unchanged from these Homebrew packages:"
     brew list --versions
 } > "$out/SOURCE.txt"
@@ -25,12 +27,14 @@ dylibbundler -b -cd -d "$out/libs" -p '@executable_path/../libs/' \
 # found above.
 cp -L "$(brew --prefix sdl3)/lib/libSDL3.dylib" "$out/libs/"
 chmod u+w "$out"/libs/*
-install_name_tool -id '@executable_path/../libs/libSDL3.dylib' "$out/libs/libSDL3.dylib"
+install_name_tool -id '@executable_path/../libs/libSDL3.dylib' \
+    "$out/libs/libSDL3.dylib"
 
 # Every library is named by its place now.  Search paths left over are all the
 # same one, which newer systems refuse.
 for f in "$out"/bin/* "$out"/libs/*; do
-    otool -l "$f" | awk '/LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' |
+    otool -l "$f" |
+    awk '/LC_RPATH/ { r = 1 } r && $1 == "path" { print $2; r = 0 }' |
     while read -r path; do
         install_name_tool -delete_rpath "$path" "$f"
     done
@@ -43,7 +47,8 @@ codesign --force -s - --entitlements accel/hvf/entitlements.plist \
     "$out/bin/qemu-system-ppc"
 
 homebrew='/opt/homebrew|/usr/local'
-if otool -L "$out"/bin/* "$out"/libs/* | grep -E "^[[:space:]]+($homebrew)"; then
+if otool -L "$out"/bin/* "$out"/libs/* |
+    grep -E "^[[:space:]]+($homebrew)"; then
     echo "a library is still taken from Homebrew" >&2
     exit 1
 fi
@@ -67,7 +72,8 @@ limited() {
 }
 limited "$out/bin/qemu-img" --version
 limited "$out/bin/qemu-system-ppc" --version
-limited env DYLD_PRINT_LIBRARIES=1 "$out/bin/qemu-system-ppc" -device help > "$log" 2>&1 ||
+limited env DYLD_PRINT_LIBRARIES=1 \
+    "$out/bin/qemu-system-ppc" -device help > "$log" 2>&1 ||
     { cat "$log"; exit 1; }
 grep ati-radeon-9700 "$log"
 grep libSDL3 "$log"

@@ -1,12 +1,14 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Boot a Mac OS disk with the Radeon on Metal, take pictures, stop by itself.
-#   metal-boot.sh QEMU_DIR FIRMWARE_DIR DISK.qcow2 OUT_DIR [SECONDS] [none|cocoa]
+#   metal-boot.sh QEMU_DIR FIRMWARE_DIR DISK.qcow2 OUT_DIR \
+#       [SECONDS] [none|cocoa]
 # QEMU_DIR is the folder scripts/radeon-package.sh makes; FIRMWARE_DIR is
 # roms/radeon of QemuMac.  DISK is opened read only: the guest writes to an
 # overlay that is removed at the end.  No network.  Stops after SECONDS (600).
 set -eu
 
-[ $# -ge 4 ] || { sed -n '2,7p' "$0"; exit 2; }
+[ $# -ge 4 ] || { sed -n '3,9p' "$0"; exit 2; }
 qemu=$1 fw=$2 disk=$3 out=$4 secs=${5:-600} display=${6:-none}
 for f in "$qemu/bin/qemu-system-ppc" "$fw/openbios-ppc" "$disk"; do
     [ -r "$f" ] || { echo "cannot read $f" >&2; exit 1; }
@@ -77,7 +79,8 @@ while [ "$t" -lt "$secs" ]; do
     fi
     shot=$(printf '%s/%04d.png' "$(cd "$out" && pwd)" "$t")
     printf 'screendump "%s" -f png\n' "$shot" >&3 || :
-    echo "$t s: processor time $(ps -o time= -p "$pid" | tr -d ' ')" >> "$out/run.txt"
+    cpu=$(ps -o time= -p "$pid" | tr -d ' ')
+    echo "$t s: processor time $cpu" >> "$out/run.txt"
 done
 sleep 5                         # for the last picture
 echo "stopped after $secs s" | tee -a "$out/run.txt"
