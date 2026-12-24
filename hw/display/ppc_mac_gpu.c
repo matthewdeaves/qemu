@@ -12633,6 +12633,12 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
         error_setg(errp, "ppc-mac-gpu: VRAM must be at most 256 MB");
         return;
     }
+    if (!is_power_of_2(s->vram_size_mb)) {
+        /* it becomes a PCI BAR, and those are powers of two */
+        error_setg(errp, "ppc-mac-gpu: vgamem_mb must be 8, 16, 32, 64, "
+                   "128 or 256");
+        return;
+    }
 
     /* Create graphics console */
     s->con = qemu_graphic_console_create(DEVICE(dev), 0,
@@ -13189,6 +13195,23 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
         qemu_console_update_full(s->con);
     }
 
+    /*
+     * Restored numbers that index fixed arrays or size copies get the same
+     * bounds the registers enforce on a running guest.
+     */
+    if (s->hwc_w > 64 || s->hwc_h > 64 || s->hwc_idx > s->hwc_w * s->hwc_h) {
+        error_report("ppc-mac-gpu: corrupt snapshot: cursor %ux%u at %u",
+                     s->hwc_w, s->hwc_h, s->hwc_idx);
+        return -1;
+    }
+    if (s->regs.r200_fence_n > ARRAY_SIZE(s->regs.r200_fence_q) ||
+        s->regs.palette_index >= ARRAY_SIZE(s->regs.palette) ||
+        s->regs.vga_dac_sub_index >= 3 ||
+        s->regs.tcl_vec_comp >= 4) {
+        error_report("ppc-mac-gpu: corrupt snapshot: register index out of "
+                     "range");
+        return -1;
+    }
     /*
      * qemu#1: a malformed/corrupted snapshot must not be trusted with
      * ring_stage_len -- the next ring update uses it directly in a
