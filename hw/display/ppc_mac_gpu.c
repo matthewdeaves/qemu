@@ -51,6 +51,9 @@
 #include "hw/display/ppc_mac_gpu_vp.h"
 #include "trace.h"
 
+/* Set by the Metal renderer; stays NULL on hosts without it. */
+FrameTracker *g_frame_tracker;
+
 /* UniNorth AGP bridge GART base — defined in hw/pci-host/uninorth.c */
 hwaddr uninorth_get_agp_gart_base(void);
 uint32_t uninorth_get_agp_gart_gen(void);
