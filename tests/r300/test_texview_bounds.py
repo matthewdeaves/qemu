@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """qemu#22 regression: r200_view() must never hand Metal a bytesPerRow that
 doesn't cover a full row of the width it claims -- Metal aborts the whole
 process on that ('_mtlValidateStrideTextureParameters: failed assertion
@@ -43,14 +44,17 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'hw/display/ppc_mac_gpu_metal.m').read_text()
 
-bpe_start = source.index('static uint32_t mtl_bytes_per_element(MTLPixelFormat pf)')
+bpe_start = source.index(
+    'static uint32_t mtl_bytes_per_element(MTLPixelFormat pf)')
 bpe_end = source.index('\n}\n', bpe_start) + len('\n}\n')
 bpe_code = source[bpe_start:bpe_end]
 assert 'MTLPixelFormatBGRA8Unorm' in bpe_code and 'return 4;' in bpe_code, \
     'mtl_bytes_per_element no longer covers BGRA8Unorm -- update this slice'
 
-fits_start = source.index('static bool r200_view_fits(MTLPixelFormat pf, uint32_t pitch,')
-fits_end = source.index('static id<MTLTexture> r200_view(PPCMacGPUMetalState *st,', fits_start)
+fits_start = source.index(
+    'static bool r200_view_fits(MTLPixelFormat pf, uint32_t pitch,')
+fits_end = source.index(
+    'static id<MTLTexture> r200_view(PPCMacGPUMetalState *st,', fits_start)
 fits_code = source[fits_start:fits_end]
 assert 'return false;' in fits_code and '*width = pitch / bpe;' in fits_code, \
     'r200_view_fits no longer shrinks-or-refuses -- update this slice'
@@ -85,12 +89,14 @@ int main(void)
     /* Exact fit: pitch == width * bpe -- must pass through unchanged. */
     {
         uint32_t width = 512;
-        bool ok = r200_view_fits(MTLPixelFormatBGRA8Unorm, 512 * 4, &width, false);
+        bool ok = r200_view_fits(MTLPixelFormatBGRA8Unorm, 512 * 4, &width,
+                                 false);
         assert(ok && width == 512);
     }
     {
         uint32_t width = 512;
-        bool ok = r200_view_fits(MTLPixelFormatBGRA8Unorm, 512 * 4, &width, true);
+        bool ok = r200_view_fits(MTLPixelFormatBGRA8Unorm, 512 * 4, &width,
+                                 true);
         assert(ok && width == 512);
     }
 
@@ -108,8 +114,10 @@ int main(void)
         uint32_t width = 547;
         bool ok = r200_view_fits(MTLPixelFormatBGRA8Unorm, 1024, &width, false);
         assert(ok && "shrinkable sampled texture must not be refused outright");
-        assert(width == 1024 / 4 && "must shrink to exactly what the pitch supports");
-        assert(width * 4 <= 1024 && "shrunk width must never need more than the pitch provides");
+        assert(width == 1024 / 4 &&
+               "must shrink to exactly what the pitch supports");
+        assert(width * 4 <= 1024 &&
+               "shrunk width must never need more than the pitch provides");
     }
 
     /* Same geometry, but as a render target: qemu#22's actual crash site
@@ -119,8 +127,10 @@ int main(void)
     {
         uint32_t width = 547;
         bool ok = r200_view_fits(MTLPixelFormatBGRA8Unorm, 1024, &width, true);
-        assert(!ok && "render target with too-small pitch must be refused, not shrunk");
-        assert(width == 547 && "refused render target must leave *width untouched");
+        assert(!ok &&
+               "render target with too-small pitch must be refused, not shrunk");
+        assert(width == 547 &&
+               "refused render target must leave *width untouched");
     }
 
     /* Pitch too small to fit even one texel: shrinking would produce
@@ -128,7 +138,8 @@ int main(void)
     {
         uint32_t width = 10;
         bool ok = r200_view_fits(MTLPixelFormatR32Uint, 3, &width, false);
-        assert(!ok && "pitch narrower than one texel must refuse, not shrink to 0");
+        assert(!ok &&
+               "pitch narrower than one texel must refuse, not shrink to 0");
     }
 
     /* A pixel format mtl_bytes_per_element doesn't recognise: bpe is 0, so
@@ -138,7 +149,8 @@ int main(void)
     {
         uint32_t width = 9999;
         bool ok = r200_view_fits(MTLPixelFormatDepth32Float, 4, &width, true);
-        assert(ok && width == 9999 && "unrecognised format must not be validated (and not crash)");
+        assert(ok && width == 9999 &&
+               "unrecognised format must not be validated (and not crash)");
     }
 
     /* mtl_bytes_per_element itself: spot-check the sizes that r200_view()
@@ -176,7 +188,8 @@ int main(void)
         uint32_t height = 20;
         bool ok = r200_view_in_bounds(0, 100, 4, 10, &height, 1000, false);
         assert(ok && "shrinkable sampled view must not be refused outright");
-        assert(height == 10 && "must shrink to exactly what the buffer supports");
+        assert(height == 10 &&
+               "must shrink to exactly what the buffer supports");
         assert((uint64_t)9 * 100 + 40 <= 1000 &&
                "shrunk height must never need more bytes than the buffer has");
     }
@@ -188,8 +201,10 @@ int main(void)
     {
         uint32_t height = 20;
         bool ok = r200_view_in_bounds(0, 100, 4, 10, &height, 1000, true);
-        assert(!ok && "render target that overruns VRAM must be refused, not shrunk");
-        assert(height == 20 && "refused render target must leave *height untouched");
+        assert(!ok &&
+               "render target that overruns VRAM must be refused, not shrunk");
+        assert(height == 20 &&
+               "refused render target must leave *height untouched");
     }
 
     /* Offset already at or past the end of VRAM: refuse outright regardless
@@ -197,7 +212,8 @@ int main(void)
     {
         uint32_t height = 1;
         bool ok = r200_view_in_bounds(1000, 100, 4, 10, &height, 1000, false);
-        assert(!ok && "offset >= vram length must refuse even for a sampled texture");
+        assert(!ok &&
+               "offset >= vram length must refuse even for a sampled texture");
         assert(height == 1 && "*height must be untouched when refused");
     }
 
@@ -206,7 +222,8 @@ int main(void)
     {
         uint32_t height = 1;
         bool ok = r200_view_in_bounds(970, 100, 4, 10, &height, 1000, false);
-        assert(!ok && "a single row past the buffer end must refuse, not shrink to 0");
+        assert(!ok &&
+               "a single row past the buffer end must refuse, not shrink to 0");
     }
 
     /* An unrecognised format (bpe 0, as mtl_bytes_per_element returns for
@@ -215,7 +232,8 @@ int main(void)
     {
         uint32_t height = 999999;
         bool ok = r200_view_in_bounds(999999, 1, 0, 1, &height, 10, true);
-        assert(ok && height == 999999 && "unrecognised bpe must not be validated");
+        assert(ok && height == 999999 &&
+               "unrecognised bpe must not be validated");
     }
 
     /* height == 0 in: nothing to check (an empty view, handled elsewhere by
@@ -233,7 +251,8 @@ int main(void)
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix='texview-bounds-', dir=Path(__file__).parent) as tmp:
+with tempfile.TemporaryDirectory(prefix='texview-bounds-',
+                                 dir=Path(__file__).parent) as tmp:
     c = Path(tmp) / 'test.c'
     binary = Path(tmp) / 'test'
     c.write_text(stub + bpe_code + fits_code + checks)

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Persistent pipeline cache: independent process cold/warm regression. */
 #import "../../hw/display/r300/r300_metal_cache.h"
 #include <stdio.h>

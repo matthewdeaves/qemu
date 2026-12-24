@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise the actual CP readers with fake RAM and an independent PCI DMA gate.
 
 No QEMU/Metal runtime required. Extract the source so this tests the production
@@ -185,7 +186,8 @@ int main(void)
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix='cp-reads-', dir=Path(__file__).parent) as tmp:
+with tempfile.TemporaryDirectory(prefix='cp-reads-',
+                                 dir=Path(__file__).parent) as tmp:
     c = Path(tmp) / 'test.c'
     binary = Path(tmp) / 'test'
     c.write_text(stub + code + checks)

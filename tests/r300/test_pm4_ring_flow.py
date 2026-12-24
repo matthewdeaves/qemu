@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """qemu#1 regression: ring-buffer flow control must never strand RPTR.
 
 Extracts the real ppc_mac_gpu_process_ring_buffer (plus the packet walker
@@ -179,7 +180,8 @@ assert 'VMSTATE_UINT32(ring_stage_len, PPCMacGPUState)' in subsection and \
     'vmstate_ppc_mac_gpu_ring_stage no longer migrates the ring stage -- ' \
     'a snapshot taken mid-deferral would silently drop staged commands'
 
-vmstate_start = source.index('static const VMStateDescription vmstate_ppc_mac_gpu = {')
+vmstate_start = source.index(
+    'static const VMStateDescription vmstate_ppc_mac_gpu = {')
 vmstate_end = source.index('};', vmstate_start)
 assert '&vmstate_ppc_mac_gpu_ring_stage' in source[vmstate_start:vmstate_end], \
     'vmstate_ppc_mac_gpu no longer lists the ring-stage subsection -- it ' \
@@ -413,7 +415,8 @@ static void check_oversized_packet_stages_and_completes(void)
 
     assert(s.regs.cp_rb_rptr == new_wptr);
     assert(s.regs.stall_ring_dwords == count + 2);
-    assert(executed_n == 1); /* the staged packet, reassembled, dispatched once */
+    assert(executed_n ==
+           1); /* the staged packet, reassembled, dispatched once */
     assert(executed_last_hdr == hdr);
     puts("oversized packet completes across two separate small updates: PASS (round 3)");
 }
@@ -458,7 +461,8 @@ static void check_chunk_boundary_defer_continues_same_call(void)
 
     assert(s.regs.cp_rb_rptr == count); /* everything published, in one call */
     assert(s.regs.stall_ring_dwords == count);
-    assert(executed_n == split_at + 2); /* 65,534 NOPs + split packet + marker */
+    assert(executed_n == split_at +
+           2); /* 65,534 NOPs + split packet + marker */
     assert(executed_last_hdr == 0x00000600u);
     puts("packet split by a chunk boundary completes in the same call: PASS");
 }

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
 # Offline tests of the ati-radeon-9700 and Screamer device code and of the
 # PowerPC host-FPU fast path.  None of them needs a guest image, Metal or a
 # PowerPC compiler; tests/r300/metal.sh has the ones that need Metal.

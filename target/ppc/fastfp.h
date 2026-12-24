@@ -96,14 +96,30 @@ bool ppc_fastfp_ab(uint32_t op, uint64_t a, uint64_t b,
         return false;
     }
     switch (op) {
-    case PPC_FF_ADD:  r = x + y; break;
-    case PPC_FF_SUB:  r = x - y; break;
-    case PPC_FF_MUL:  r = x * y; break;
-    case PPC_FF_DIV:  r = x / y; break;
-    case PPC_FF_ADDS: r = (float)x + (float)y; break;
-    case PPC_FF_SUBS: r = (float)x - (float)y; break;
-    case PPC_FF_MULS: r = (float)x * (float)y; break;
-    default:          r = (float)x / (float)y; break;
+    case PPC_FF_ADD:
+        r = x + y;
+        break;
+    case PPC_FF_SUB:
+        r = x - y;
+        break;
+    case PPC_FF_MUL:
+        r = x * y;
+        break;
+    case PPC_FF_DIV:
+        r = x / y;
+        break;
+    case PPC_FF_ADDS:
+        r = (float)x + (float)y;
+        break;
+    case PPC_FF_SUBS:
+        r = (float)x - (float)y;
+        break;
+    case PPC_FF_MULS:
+        r = (float)x * (float)y;
+        break;
+    default:
+        r = (float)x / (float)y;
+        break;
     }
     *ret = ppc_ff_u(r);
     if (r == 0) {

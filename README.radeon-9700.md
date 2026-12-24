@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # The radeon-9700 branch
 
 QEMU v11.2.0 with an **ATI Radeon 9700 PRO** for the Power Mac machines (`mac99`)
@@ -174,7 +175,12 @@ tests/r300/run.sh                       # after a build: portable tests, then th
 make check                              # QEMU's own, with the branch's unit and qtests
 python3 tests/ppc-vmx/run.py --diff build/qemu-system-ppc   # needs clang, lld, llvm
 python3 tests/ppc-fp/run.py build/qemu-system-ppc           # the same
+tests/lint-changed.py --tidy build                          # checkpatch and clang-tidy, our lines only
 ```
+
+Code taken over from other projects is listed in
+[docs/radeon/taken-over.txt](docs/radeon/taken-over.txt); lint judges only lines
+this project wrote.
 
 ## Moving to a new QEMU release
 
@@ -192,9 +198,10 @@ vmstate, PowerPC decode); the device's files are new and do not conflict. Then,
 before merging the branch:
 
 1. Build `ppc-softmmu` and `m68k-softmmu` on Linux and macOS with no warnings.
-2. `make check`, `tests/r300/run.sh` and the two PowerPC differentials above.
-3. Boot Mac OS 9 and Tiger, with the card on a Mac and with `-vga std`.
-4. Point QemuMac's pinned Radeon commit at the result.
+2. Set `RELEASE` in `tests/lint-changed.py` to the new tag's commit.
+3. `make check`, `tests/r300/run.sh` and the two PowerPC differentials above.
+4. Boot Mac OS 9 and Tiger, with the card on a Mac and with `-vga std`.
+5. Point QemuMac's pinned Radeon commit at the result.
 
 ## Sources and licence
 

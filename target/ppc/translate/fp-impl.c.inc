@@ -40,8 +40,10 @@ static int fastfp_op(void *helper)
         { gen_helper_FDIV, PPC_FF_DIV }, { gen_helper_FDIVS, PPC_FF_DIVS },
         { gen_helper_FMADD, PPC_FF_MADD }, { gen_helper_FMADDS, PPC_FF_MADDS },
         { gen_helper_FMSUB, PPC_FF_MSUB }, { gen_helper_FMSUBS, PPC_FF_MSUBS },
-        { gen_helper_FNMADD, PPC_FF_NMADD }, { gen_helper_FNMADDS, PPC_FF_NMADDS },
-        { gen_helper_FNMSUB, PPC_FF_NMSUB }, { gen_helper_FNMSUBS, PPC_FF_NMSUBS },
+        { gen_helper_FNMADD, PPC_FF_NMADD }, { gen_helper_FNMADDS,
+                                              PPC_FF_NMADDS },
+        { gen_helper_FNMSUB, PPC_FF_NMSUB }, { gen_helper_FNMSUBS,
+                                              PPC_FF_NMSUBS },
     };
     for (size_t i = 0; i < ARRAY_SIZE(map); i++) {
         if (map[i].h == helper) {
@@ -861,8 +863,10 @@ static void glue(gen_, name##x)(DisasContext *ctx)                            \
     gen_qemu_##stop(ctx, t0, EA);                                             \
 }
 
-/* helper_tosingle inline when no denormalisation is needed (a double
- * exponent above 896, which includes Inf and NaN), as for stfs. */
+/*
+ * helper_tosingle inline when no denormalisation is needed (a double
+ * exponent above 896, which includes Inf and NaN), as for stfs.
+ */
 static void gen_tosingle(TCGv_i32 dest, TCGv_i64 src)
 {
     TCGLabel *slow = gen_new_label(), *done = gen_new_label();

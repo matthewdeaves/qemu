@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * A guest can upload programs without end; what is kept of their
  * translations must have a bound.  No GPU needed.

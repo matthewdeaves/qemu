@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: GPL-2.0-or-later -->
 # ati-radeon-9700: notes for a maintainer
 
 ## Lost ring and indirect-buffer reads (open)

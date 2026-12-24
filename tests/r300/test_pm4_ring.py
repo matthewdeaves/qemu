@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """qemu#1 regression: an incomplete PM4 packet must not be acknowledged.
 
 Extracts the real ppc_mac_gpu_process_pm4 (the packet-framing walker) and
@@ -231,7 +232,8 @@ int main(void)
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix='pm4-ring-', dir=Path(__file__).parent) as tmp:
+with tempfile.TemporaryDirectory(prefix='pm4-ring-',
+                                 dir=Path(__file__).parent) as tmp:
     c = Path(tmp) / 'test.c'
     binary = Path(tmp) / 'test'
     c.write_text(stub + code + checks)

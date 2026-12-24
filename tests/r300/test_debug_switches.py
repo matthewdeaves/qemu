@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """The one table of debug switches matches the code and the README.
 
 Run: python3 tests/r300/test_debug_switches.py

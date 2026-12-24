@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * lmw/stmw against single-word loads and stores, for every first register.
  * r3 = 27 source words, r4 = destination.  Old values of r14-r31 are kept on

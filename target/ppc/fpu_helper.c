@@ -3765,13 +3765,27 @@ uint64_t HELPER(fastfp_ab)(CPUPPCState *env, uint64_t a, uint64_t b,
     float64 ret;
     int flags;
     switch (op) {
-    case PPC_FF_ADD:  ret = float64_add(a, b, &env->fp_status); break;
-    case PPC_FF_ADDS: ret = float64r32_add(a, b, &env->fp_status); break;
-    case PPC_FF_SUB:  ret = float64_sub(a, b, &env->fp_status); break;
-    case PPC_FF_SUBS: ret = float64r32_sub(a, b, &env->fp_status); break;
-    case PPC_FF_MUL:  ret = float64_mul(a, b, &env->fp_status); break;
-    case PPC_FF_MULS: ret = float64r32_mul(a, b, &env->fp_status); break;
-    case PPC_FF_DIV:  ret = float64_div(a, b, &env->fp_status); break;
+    case PPC_FF_ADD:
+        ret = float64_add(a, b, &env->fp_status);
+        break;
+    case PPC_FF_ADDS:
+        ret = float64r32_add(a, b, &env->fp_status);
+        break;
+    case PPC_FF_SUB:
+        ret = float64_sub(a, b, &env->fp_status);
+        break;
+    case PPC_FF_SUBS:
+        ret = float64r32_sub(a, b, &env->fp_status);
+        break;
+    case PPC_FF_MUL:
+        ret = float64_mul(a, b, &env->fp_status);
+        break;
+    case PPC_FF_MULS:
+        ret = float64r32_mul(a, b, &env->fp_status);
+        break;
+    case PPC_FF_DIV:
+        ret = float64_div(a, b, &env->fp_status);
+        break;
     default:      ret = float64r32_div(a, b, &env->fp_status); break;
     }
     flags = get_float_exception_flags(&env->fp_status);

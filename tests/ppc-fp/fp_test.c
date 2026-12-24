@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Scalar FP, lfs/stfs and lmw/stmw under QEMU, run by run.py.
  *
@@ -21,7 +22,8 @@ typedef unsigned long long u64;
 #define BENCH    ((volatile u32 *)0x00010100)
 #define RECORDS  ((u32 *)0x01000000)           /* result hi, lo, FPSCR */
 #define CASES    40000                         /* per operation and state */
-#define SEQ      ((u32 *)0x02000000)           /* result hi, lo, what was seen */
+#define SEQ      ((u32 *)0x02000000)
+    /* result hi, lo, what was seen */
 #define STEPS    400000
 #define MAGIC    0x46505431                    /* "FPT1" */
 
@@ -120,10 +122,12 @@ static u64 operand(u32 kind)
         return with_exp(v & 0xfff0000000000000ULL, 1023 - 4 + r % 9) |
                ((u64)(r >> 16 & 7) << 49);
     case 4:                             /* near a limit */
-        return with_exp(v, edge[r % (sizeof(edge) / sizeof(edge[0]))] + (r >> 8 & 1));
+        return with_exp(v, edge[r % (sizeof(edge) / sizeof(edge[0]))] +
+                        (r >> 8 & 1));
     case 5:                             /* singles near their limits */
         return to_double(((u32)v & 0x807fffff) |
-                         (((r & 1) ? 1 + (r >> 1) % 70 : 185 + (r >> 1) % 70) << 23));
+                         (((r & 1) ? 1 + (r >> 1) % 70 :
+                           185 + (r >> 1) % 70) << 23));
     default:
         return special[r % NSPECIAL];
     }
@@ -156,7 +160,8 @@ OP(op_fmsub, "fmsub 4,1,2,3")   OP(op_fmsubs, "fmsubs 4,1,2,3")
 OP(op_fnmadd, "fnmadd 4,1,2,3") OP(op_fnmadds, "fnmadds 4,1,2,3")
 OP(op_fnmsub, "fnmsub 4,1,2,3") OP(op_fnmsubs, "fnmsubs 4,1,2,3")
 
-typedef void (*op_fn)(const u64 *, const u64 *, const u64 *, const u64 *, u32 *);
+typedef void (*op_fn)(const u64 *, const u64 *, const u64 *, const u64 *,
+                      u32 *);
 
 static const op_fn ops[16] = {
     op_fadd, op_fadds, op_fsub, op_fsubs, op_fmul, op_fmuls, op_fdiv, op_fdivs,
@@ -297,11 +302,21 @@ static void sequences(void)
             break;
         case 3:                             /* FX, XX, FI, OX, FR */
             switch (r % 5) {
-            case 0: __asm__ volatile("mtfsb0 0"); break;
-            case 1: __asm__ volatile("mtfsb0 6"); break;
-            case 2: __asm__ volatile("mtfsb0 14"); break;
-            case 3: __asm__ volatile("mtfsb0 3"); break;
-            default: __asm__ volatile("mtfsb1 14"); break;
+            case 0:
+                __asm__ volatile("mtfsb0 0");
+                break;
+            case 1:
+                __asm__ volatile("mtfsb0 6");
+                break;
+            case 2:
+                __asm__ volatile("mtfsb0 14");
+                break;
+            case 3:
+                __asm__ volatile("mtfsb0 3");
+                break;
+            default:
+                __asm__ volatile("mtfsb1 14");
+                break;
             }
             break;
         case 4:                             /* any state, rounding and all */
@@ -313,9 +328,15 @@ static void sequences(void)
             break;
         case 7:                             /* XX and FX without FI, mtfsfi */
             switch (r % 3) {
-            case 0: __asm__ volatile("mtfsfi 0,8"); break;
-            case 1: __asm__ volatile("mtfsfi 1,2"); break;
-            default: __asm__ volatile("mtfsfi 7,0"); break;
+            case 0:
+                __asm__ volatile("mtfsfi 0,8");
+                break;
+            case 1:
+                __asm__ volatile("mtfsfi 1,2");
+                break;
+            default:
+                __asm__ volatile("mtfsfi 7,0");
+                break;
             }
             break;
         default: {

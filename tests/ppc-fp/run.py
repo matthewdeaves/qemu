@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Build fp_test.c, run it twice on a bare mac99, compare.
 
 usage: run.py [--bench] [path/to/qemu-system-ppc]

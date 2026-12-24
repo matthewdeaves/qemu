@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* GPU packet selection, translation cache and CPU safety switch. No GPU needed. */
 #include <assert.h>
 #include <stdio.h>
@@ -16,13 +17,15 @@ static R300DrawPacket build(R300State *st, unsigned prim)
     R300DrawPacket p;
     const char *err = NULL;
     packet[0] = (packet[0] & ~15u) | prim;
-    bool ok = r300_draw_build(st, &arr, 0x35, packet, 49, no_read, NULL, &p, &err);
+    bool ok = r300_draw_build(st, &arr, 0x35, packet, 49, no_read, NULL, &p,
+                              &err);
     if (!ok) { fprintf(stderr, "build: %s\n", err); }
     assert(ok);
     return p;
 }
 
-static void fallback(const char *name, unsigned reg, uint32_t value, unsigned prim)
+static void fallback(const char *name, unsigned reg, uint32_t value,
+                     unsigned prim)
 {
     R300State st = base;
     r300_state_write(&st, reg, value);
@@ -44,10 +47,13 @@ int main(void)
         float c[4];
         if (strstr(line, "PVS code")) { mode = 1; continue; }
         if (strstr(line, "PVS constants")) { mode = 2; continue; }
-        if (mode == 0 && sscanf(line, " %x %x", &a, &v) == 2) r300_state_write(&base, a, v);
-        if (mode == 1 && sscanf(line, " %u: %x %x %x %x", &i, &d[0], &d[1], &d[2], &d[3]) == 5)
+        if (mode == 0 && sscanf(line, " %x %x", &a,
+                                &v) == 2) r300_state_write(&base, a, v);
+        if (mode == 1 && sscanf(line, " %u: %x %x %x %x", &i, &d[0], &d[1],
+                                &d[2], &d[3]) == 5)
             memcpy(&base.pvs_mem[i * 4], d, 16);
-        if (mode == 2 && sscanf(line, " c%u %f %f %f %f", &i, &c[0], &c[1], &c[2], &c[3]) == 5)
+        if (mode == 2 && sscanf(line, " c%u %f %f %f %f", &i, &c[0], &c[1],
+                                &c[2], &c[3]) == 5)
             memcpy(&base.pvs_mem[(512 + i) * 4], c, 16);
     }
     fclose(f);
@@ -65,8 +71,10 @@ int main(void)
     if (getenv("R300_CPU_VS")) {
         assert(gpu.verts && !gpu.vs_msl && gpu.num_verts == cpu.num_verts);
         for (unsigned i = 0; i < cpu.num_verts; i++) {
-            assert(!memcmp(cpu.verts[i].pos, gpu.verts[i].pos, sizeof(cpu.verts[i].pos)));
-            assert(!memcmp(cpu.verts[i].v, gpu.verts[i].v, sizeof(cpu.verts[i].v)));
+            assert(!memcmp(cpu.verts[i].pos, gpu.verts[i].pos,
+                           sizeof(cpu.verts[i].pos)));
+            assert(!memcmp(cpu.verts[i].v, gpu.verts[i].v,
+                           sizeof(cpu.verts[i].v)));
             assert(cpu.verts[i].aux[0] == gpu.verts[i].aux[0]);
         }
         puts("R300_CPU_VS=1: Metal-capable draw uses interpreter; all vertex positions, varyings and fog match PASS");
@@ -92,7 +100,8 @@ int main(void)
         assert(again.vs_id != gpu.vs_id);
         r300_draw_free(&again);
         changed = base;
-        r300_state_write(&changed, 0x4310, r300_reg(&changed, 0x4310) ^ (1u << 13));
+        r300_state_write(&changed, 0x4310, r300_reg(&changed,
+                                                    0x4310) ^ (1u << 13));
         again = build(&changed, 13);
         assert(again.vs_id != gpu.vs_id);
         r300_draw_free(&again);
@@ -137,7 +146,8 @@ int main(void)
     float in[32][4] = { { 2, 3, 4, 5 } }, out[32][4] = { 0 }, c[256][4] = { 0 };
     R300PVSProgram prog = { .code = code, .consts = c };
     assert(r300_pvs_run(&prog, in, out) == 0);
-    for (unsigned k = 0; k < 4; k++) { assert(out[0][k] == in[0][k] * in[0][k]); }
+    for (unsigned k = 0; k < 4; k++) { assert(out[0][k] ==
+                                              in[0][k] * in[0][k]); }
     puts("dual-issue vector third operand is zero PASS");
     return 0;
 }

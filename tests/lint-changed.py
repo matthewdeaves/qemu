@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""checkpatch and, with a build folder, clang-tidy, on this fork's own lines.
+
+usage: tests/lint-changed.py [--tidy BUILDDIR] [base]
+
+base defaults to the QEMU release the branch is on.  Only findings on lines
+whose last commit is this project's are reported, so code as it was taken over
+and QEMU's own, merged from a release, are not.  In the files listed in
+docs/radeon/taken-over.txt our lines keep the style around them, so as not to
+mix two in one file: checkpatch is not applied to those, clang-tidy is.
+Exit status 1 if there is a finding.
+"""
+import json
+import re
+import shutil
+import subprocess
+import sys
+
+RELEASE = '88504569ca0b'  # v11.2.0, the release the branch is on
+AUTHOR = 'Deaves'
+TAKEN_OVER = 'docs/radeon/taken-over.txt'
+
+
+def git(*args):
+    return subprocess.run(('git',) + args, check=True, text=True,
+                          errors='replace', capture_output=True).stdout
+
+
+def our_lines(path, ours):
+    """Numbers of the lines of path that one of our commits wrote last."""
+    out = git('blame', '-s', '-l', f'{RELEASE}..HEAD', '--', path).splitlines()
+    return {n for n, line in enumerate(out, 1)
+            if line.split()[0] in ours}
+
+
+def checkpatch(diff):
+    out = subprocess.run(
+        ['perl', 'scripts/checkpatch.pl', '--no-signoff', '--no-summary', '-'],
+        input=diff, text=True, errors='replace', capture_output=True).stdout
+    for block in re.split(r'^(?=ERROR:|WARNING:)', out, flags=re.M):
+        if not block.startswith(('ERROR:', 'WARNING:')):
+            continue
+        message = block.splitlines()[0]
+        where = re.search(r'FILE: (\S+?):(\d+):', block)
+        new = re.search(r"(?:New file|new file) '([^']+)'", message)
+        if where:
+            yield where[1], int(where[2]), message
+        elif new and 'SPDX' in message:
+            yield new[1], 1, message
+
+
+def tidy(diff, build):
+    tool = shutil.which('clang-tidy-diff-19.py') or \
+        shutil.which('clang-tidy-diff.py') or shutil.which('clang-tidy-diff')
+    if not tool:
+        sys.exit('clang-tidy-diff is not installed')
+    out = subprocess.run(
+        [tool, '-p1', '-path', build, '-quiet', '-checks=-*,clang-analyzer-*,'
+         '-clang-analyzer-security.insecureAPI.'
+         'DeprecatedOrUnsafeBufferHandling',
+         '-extra-arg=-Wno-unknown-warning-option'],
+        input=diff, text=True, capture_output=True).stdout
+    root = git('rev-parse', '--show-toplevel').strip() + '/'
+    for hit in re.finditer(r'^(\S+?):(\d+):\d+: (?:warning|error): (.*)$',
+                           out, re.M):
+        yield hit[1].replace(root, ''), int(hit[2]), hit[3]
+
+
+def main():
+    args = sys.argv[1:]
+    build = None
+    if args[:1] == ['--tidy']:
+        build, args = args[1], args[2:]
+    base = args[0] if args else RELEASE
+    ours = set(git('rev-list', '--no-merges', f'--author={AUTHOR}',
+                   f'{RELEASE}..HEAD').split())
+    diff = git('diff', f'{base}...HEAD')
+    with open(TAKEN_OVER) as f:
+        taken = {line.strip() for line in f if line.strip()[:1] not in ('', '#')}
+    found = [hit for hit in checkpatch(diff) if hit[0] not in taken]
+    if build:
+        with open(f'{build}/compile_commands.json') as f:
+            built = {c['file'] for c in json.load(f)}
+        sources = [p for p in git('diff', '--name-only',
+                                  f'{base}...HEAD').split()
+                   if p.endswith('.c') and f'../{p}' in built]
+        if sources:
+            found += tidy(git('diff', f'{base}...HEAD', '--', *sources), build)
+    lines = {}
+    bad = 0
+    for path, number, message in found:
+        if path not in lines:
+            lines[path] = our_lines(path, ours)
+        if number in lines[path]:
+            print(f'{path}:{number}: {message}')
+            bad += 1
+    print(f'{bad} findings on our lines')
+    sys.exit(1 if bad else 0)
+
+
+if __name__ == '__main__':
+    main()

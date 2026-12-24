@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # The R300 tests that need Metal (macOS).  Run tests/r300/run.sh, which builds
 # the portable ones first: this uses its test_us.
 set -e

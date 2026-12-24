@@ -87,7 +87,8 @@ static void damage_cursor(uint8_t *data, gsize len)
  */
 static void damage_registers(uint8_t *data, gsize len)
 {
-    static const char field[] = "\"name\": \"regs\", \"type\": \"buffer\", \"size\": ";
+    static const char field[] =
+        "\"name\": \"regs\", \"type\": \"buffer\", \"size\": ";
     uint8_t *desc = find(data, len, field, strlen(field));
     uint8_t size_be[4];
     uint8_t cursor[8];

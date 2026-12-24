@@ -94,18 +94,34 @@ static double reference(uint32_t op, double a, double b, double c, int *flags)
         }
     } else if (single) {
         switch (op) {
-        case PPC_FF_ADDS: f = fx + fy; break;
-        case PPC_FF_SUBS: f = fx - fy; break;
-        case PPC_FF_MULS: f = fx * fy; break;
-        default:          f = fx / fy; break;
+        case PPC_FF_ADDS:
+            f = fx + fy;
+            break;
+        case PPC_FF_SUBS:
+            f = fx - fy;
+            break;
+        case PPC_FF_MULS:
+            f = fx * fy;
+            break;
+        default:
+            f = fx / fy;
+            break;
         }
         d = f;
     } else {
         switch (op) {
-        case PPC_FF_ADD: d = x + y; break;
-        case PPC_FF_SUB: d = x - y; break;
-        case PPC_FF_MUL: d = x * y; break;
-        default:         d = x / y; break;
+        case PPC_FF_ADD:
+            d = x + y;
+            break;
+        case PPC_FF_SUB:
+            d = x - y;
+            break;
+        case PPC_FF_MUL:
+            d = x * y;
+            break;
+        default:
+            d = x / y;
+            break;
         }
     }
     *flags = fetestexcept(FE_ALL_EXCEPT);

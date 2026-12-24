@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """qemu#21 regression: a Screamer TX DMA transfer must complete (io->len
 reaches 0, dma_end fires) even when the host audio voice never opens -- not
 silently stall forever with the ring reporting "full" and nothing draining
@@ -47,7 +48,8 @@ ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'hw/audio/screamer.c').read_text()
 
 sdbg_start = source.index('static struct {\n    int64_t last;')
-tx_start = source.index('static int pmac_screamer_tx_transfer(ScreamerState *s, int max)')
+tx_start = source.index(
+    'static int pmac_screamer_tx_transfer(ScreamerState *s, int max)')
 tx_end = source.index('static void pmac_screamer_tx(DBDMA_io *io)', tx_start)
 # Broadened past the original sdbg-struct-only slice to include sdbg_tick's
 # body too: screamerspk_callback (pulled in below) calls it.
@@ -58,13 +60,17 @@ assert 'if (!s->voice) {' in ring_code and 's->rpos = s->wpos;' in ring_code, \
 assert ring_code.count('s->primed = false;') >= 2, \
     'screamer_pace_cb no longer clears primed at both drain sites -- update slice'
 
-settings_start = source.index('static void screamer_update_settings(ScreamerState *s)')
-settings_end = source.index('static void screamer_update_volume(ScreamerState *s)', settings_start)
+settings_start = source.index(
+    'static void screamer_update_settings(ScreamerState *s)')
+settings_end = source.index(
+    'static void screamer_update_volume(ScreamerState *s)', settings_start)
 settings_code = source[settings_start:settings_end]
-assert settings_code.index('s->mixbuf = g_malloc0') < settings_code.index('audio_be_open_out'), \
+assert settings_code.index('s->mixbuf = g_malloc0') < settings_code.index(
+    'audio_be_open_out'), \
     'screamer_update_settings no longer allocates the ring before opening the voice -- update slice'
 
-cb_start = source.index('static void screamerspk_callback(void *opaque, int free_b)')
+cb_start = source.index(
+    'static void screamerspk_callback(void *opaque, int free_b)')
 callback_code = source[cb_start:settings_start]
 assert 's->primed = false' in callback_code and 'SCREAMER_PRIME_MS' in callback_code, \
     'screamerspk_callback priming logic changed -- update slice'
@@ -142,7 +148,8 @@ typedef struct ScreamerState {
 
 static int64_t fake_now;
 static int64_t qemu_clock_get_ns(int clk) { (void)clk; return fake_now; }
-static int64_t qemu_clock_get_ms(int clk) { (void)clk; return fake_now / 1000000; }
+static int64_t qemu_clock_get_ms(int clk) { (
+    void)clk; return fake_now / 1000000; }
 static void qemu_log(const char *fmt, ...) { (void)fmt; }
 
 static void dma_memory_read(void *as, hwaddr addr, void *dst, size_t len,
@@ -177,7 +184,8 @@ static void timer_mod(QEMUTimer *t, int64_t when)
 static void timer_del(QEMUTimer *t) { (void)t; timer_armed = false; }
 
 static int audio_be_write_calls;
-static int audio_be_write(AudioBackend *be, SWVoiceOut *sw, const void *buf, int size)
+static int audio_be_write(AudioBackend *be, SWVoiceOut *sw, const void *buf,
+                          int size)
 {
     (void)be; (void)sw; (void)buf;
     audio_be_write_calls++;
@@ -244,7 +252,8 @@ static void run_full_ring_then_voice_loss(void)
      * that's fallen behind, not the qemu#21 bug by itself. */
     s.voice = (SWVoiceOut *)(uintptr_t)1;
 
-    uint32_t big = (uint32_t)(s.samples * 2) << s.shift;   /* two rings' worth */
+    uint32_t big = (uint32_t)(s.samples *
+                              2) << s.shift;   /* two rings' worth */
     io.len = (int)big;
     io.addr = 0x2000;
     io.dma_end = dma_ended;
@@ -258,7 +267,8 @@ static void run_full_ring_then_voice_loss(void)
     }
     assert((uint32_t)(s.wpos - s.rpos) == (uint32_t)s.samples &&
            "ring should be completely full while a live voice never drains it");
-    assert(io.len > 0 && "transfer should still be pending -- this isn't the bug yet");
+    assert(io.len > 0 &&
+           "transfer should still be pending -- this isn't the bug yet");
 
     /* The voice is gone now -- e.g. the host backend closed it -- leaving
      * exactly the full-ring-with-no-voice state gap 1 covers. Without the
@@ -330,8 +340,10 @@ static void run_reprime_threshold_after_reopen(void)
     s.rpos = 0;
     audio_be_write_calls = 0;
     screamerspk_callback(&s, 4096);
-    assert(!s.primed && "must not prime before the jitter-buffer threshold is met");
-    assert(audio_be_write_calls == 0 && "must not resume playback before re-priming");
+    assert(!s.primed &&
+           "must not prime before the jitter-buffer threshold is met");
+    assert(audio_be_write_calls == 0 &&
+           "must not resume playback before re-priming");
 
     /* Enough queued to cross SCREAMER_PRIME_MS -- should prime and write. */
     s.wpos = (uint32_t)(s.rate * SCREAMER_PRIME_MS / 1000) + 10;
@@ -411,7 +423,8 @@ int main(void)
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix='screamer-novoice-', dir=Path(__file__).parent) as tmp:
+with tempfile.TemporaryDirectory(prefix='screamer-novoice-',
+                                 dir=Path(__file__).parent) as tmp:
     c = Path(tmp) / 'test.c'
     binary = Path(tmp) / 'test'
     c.write_text(stub + ring_code + callback_code + settings_code + checks)

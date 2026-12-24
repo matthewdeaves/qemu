@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Vertex shading on the GPU (R300State.gpu_vs) against the CPU path:
  *

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """qemu#20 regression: CNTL_BITBLT_MULTI / CNTL_PAINT_MULTI must never read
 past their own declared body_dw, however the GMC flags are set.
 
@@ -26,8 +27,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'hw/display/ppc_mac_gpu.c').read_text()
-start = source.index('static bool ppc_mac_gpu_bbm_header(const uint32_t *d, uint32_t body_dw,')
-end = source.index('/*\n * Total dwords (header + body) a PM4 packet occupies', start)
+start = source.index(
+    'static bool ppc_mac_gpu_bbm_header(const uint32_t *d, uint32_t body_dw,')
+end = source.index('/*\n * Total dwords (header + body) a PM4 packet occupies',
+                   start)
 code = source[start:end]
 assert 'static bool ppc_mac_gpu_pm_header(' in code, \
     'ppc_mac_gpu_pm_header moved or was removed -- update this slice'
@@ -168,7 +171,8 @@ static void check_pm_overrun_rejected(void)
  * "malformed packet accepted with defaults" outcome. */
 static void check_pm_dst_clipping_too_short_rejected(void)
 {
-    uint32_t gmc = R200_GMC_DST_CLIPPING | (0xD << 4);   /* no PO, solid brush */
+    uint32_t gmc = R200_GMC_DST_CLIPPING | (
+        0xD << 4);   /* no PO, solid brush */
     /* idx=1 after header; DST_CLIPPING needs d[1],d[2] (idx+2<=body_dw), so
      * body_dw=2 is one short. */
     uint32_t *d = mkbuf(2, gmc, 0xdeadbeefu);
@@ -200,7 +204,8 @@ int main(void)
 }
 '''
 
-with tempfile.TemporaryDirectory(prefix='2d-hdr-', dir=Path(__file__).parent) as tmp:
+with tempfile.TemporaryDirectory(prefix='2d-hdr-',
+                                 dir=Path(__file__).parent) as tmp:
     c = Path(tmp) / 'test.c'
     binary = Path(tmp) / 'test'
     c.write_text(stub + code + checks)

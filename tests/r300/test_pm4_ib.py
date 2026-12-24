@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Exercise IB bounds and completion accounting with the captured R300 tail."""
 import os
 from pathlib import Path
@@ -9,9 +10,11 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / "hw/display/ppc_mac_gpu.c").read_text()
 start = source.index("static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)")
-walker = source[start:source.index("/*\n * Dispatches one already-validated", start)]
+walker = source[start:source.index("/*\n * Dispatches one already-validated",
+                                   start)]
 start = source.index("static struct {\n    bool valid, deferred;")
-ib = source[start:source.index("/*\n * Process commands from the CP ring buffer.", start)]
+ib = source[start:source.index(
+    "/*\n * Process commands from the CP ring buffer.", start)]
 
 stub = r'''
 #include <assert.h>
