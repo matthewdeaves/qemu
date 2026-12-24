@@ -34,8 +34,6 @@
 #define TYPE_SCREAMER "screamer"
 OBJECT_DECLARE_SIMPLE_TYPE(ScreamerState, SCREAMER)
 
-#define SCREAMER_BUFFER_SIZE 0x4000
-
 struct ScreamerState {
     /*< private >*/
     SysBusDevice parent_obj;
@@ -43,7 +41,6 @@ struct ScreamerState {
     /*< public >*/
     MemoryRegion mem;
     qemu_irq irq;
-    void *dbdma;
     qemu_irq dma_tx_irq;
     qemu_irq dma_rx_irq;
 
@@ -59,10 +56,14 @@ struct ScreamerState {
     int64_t pace_last, pace_frac, pace_idle;
     bool primed;                  /* jitter buffer filled, output running */
 
-    uint32_t bpos;
-    uint32_t ppos;
     uint32_t rate;
-    DBDMA_io io;
+    /*
+     * The TX transfer in flight: the DBDMA channel's own, or NULL.  There is
+     * no second copy of its address and length.
+     */
+    DBDMA_io *tx;
+    DBDMA_io *tx_io;              /* the TX channel's, for after a load */
+    bool tx_busy;                 /* tx != NULL, as migrated */
 
     uint32_t regs[6];
     uint32_t codec_ctrl_regs[8];

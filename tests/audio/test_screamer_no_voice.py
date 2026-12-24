@@ -132,7 +132,7 @@ typedef struct ScreamerState {
     uint32_t bpos;
     uint32_t ppos;
     uint32_t rate;
-    DBDMA_io io;
+    DBDMA_io *tx;
 
     uint32_t regs[6];
     uint32_t codec_ctrl_regs[8];
@@ -188,6 +188,7 @@ static const char *s_spk = "screamer";
 '''
 
 checks = r'''
+static void screamer_update_volume(ScreamerState *s) { (void)s; }
 static void dma_ended(DBDMA_io *io) { io->is_last = 1; }
 
 static void run_settings_then_ticks(uint32_t dma_len)
@@ -195,6 +196,9 @@ static void run_settings_then_ticks(uint32_t dma_len)
     ScreamerState s;
     memset(&s, 0, sizeof(s));
     s.rate = 44100;
+    s.audio_be = (AudioBackend *)(uintptr_t)1;
+    DBDMA_io io = { 0 };
+    s.tx = &io;
 
     open_attempted = false;
     screamer_update_settings(&s);
@@ -205,19 +209,19 @@ static void run_settings_then_ticks(uint32_t dma_len)
     /* A DMA TX request bigger than one ring's worth, so a real stall (ring
      * reports full, nothing ever drains it) would need more than one pace
      * tick to surface -- exactly the shape a single-shot test could miss. */
-    s.io.len = (int)dma_len;
-    s.io.addr = 0x1000;
-    s.io.dma_end = dma_ended;
-    s.io.is_last = 0;
+    io.len = (int)dma_len;
+    io.addr = 0x1000;
+    io.dma_end = dma_ended;
+    io.is_last = 0;
 
     fake_now = 0;
     int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000;   /* 1ms, like the real pacer */
-    for (int i = 0; i < 20000 && s.io.len > 0; i++) {
+    for (int i = 0; i < 20000 && io.len > 0; i++) {
         fake_now += tick_ns;
         screamer_pace_cb(&s);
     }
-    assert(s.io.len == 0 && "DMA transfer stalled with no host voice");
-    assert(s.io.is_last == 1 && "dma_end never fired");
+    assert(io.len == 0 && "DMA transfer stalled with no host voice");
+    assert(io.is_last == 1 && "dma_end never fired");
 }
 
 /* Gap 1: a ring that was already full at the moment the voice was lost (not
@@ -228,6 +232,9 @@ static void run_full_ring_then_voice_loss(void)
     ScreamerState s;
     memset(&s, 0, sizeof(s));
     s.rate = 44100;
+    s.audio_be = (AudioBackend *)(uintptr_t)1;
+    DBDMA_io io = { 0 };
+    s.tx = &io;
 
     screamer_update_settings(&s);
     assert(s.mixbuf != NULL && s.samples > 0);
@@ -238,10 +245,10 @@ static void run_full_ring_then_voice_loss(void)
     s.voice = (SWVoiceOut *)(uintptr_t)1;
 
     uint32_t big = (uint32_t)(s.samples * 2) << s.shift;   /* two rings' worth */
-    s.io.len = (int)big;
-    s.io.addr = 0x2000;
-    s.io.dma_end = dma_ended;
-    s.io.is_last = 0;
+    io.len = (int)big;
+    io.addr = 0x2000;
+    io.dma_end = dma_ended;
+    io.is_last = 0;
 
     fake_now = 0;
     int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000;
@@ -251,18 +258,18 @@ static void run_full_ring_then_voice_loss(void)
     }
     assert((uint32_t)(s.wpos - s.rpos) == (uint32_t)s.samples &&
            "ring should be completely full while a live voice never drains it");
-    assert(s.io.len > 0 && "transfer should still be pending -- this isn't the bug yet");
+    assert(io.len > 0 && "transfer should still be pending -- this isn't the bug yet");
 
     /* The voice is gone now -- e.g. the host backend closed it -- leaving
      * exactly the full-ring-with-no-voice state gap 1 covers. Without the
      * fix this stalls forever, just like the cold-start case did. */
     s.voice = NULL;
-    for (int i = 0; i < 20000 && s.io.len > 0; i++) {
+    for (int i = 0; i < 20000 && io.len > 0; i++) {
         fake_now += tick_ns;
         screamer_pace_cb(&s);
     }
-    assert(s.io.len == 0 && "already-full ring never drained after voice loss");
-    assert(s.io.is_last == 1 && "dma_end never fired after voice loss");
+    assert(io.len == 0 && "already-full ring never drained after voice loss");
+    assert(io.is_last == 1 && "dma_end never fired after voice loss");
 }
 
 /* Gap 2, drain side: primed must clear at the "moved samples, no voice"
@@ -273,6 +280,9 @@ static void run_drain_clears_primed(void)
     ScreamerState s;
     memset(&s, 0, sizeof(s));
     s.rate = 44100;
+    s.audio_be = (AudioBackend *)(uintptr_t)1;
+    DBDMA_io io = { 0 };
+    s.tx = &io;
     screamer_update_settings(&s);
 
     /* A voice that was open, primed, and mid-stream, then dropped with data
@@ -282,18 +292,18 @@ static void run_drain_clears_primed(void)
     s.rpos = 0;
     s.voice = NULL;
 
-    s.io.len = (int)((uint32_t)4 << s.shift);
-    s.io.addr = 0x3000;
-    s.io.dma_end = dma_ended;
-    s.io.is_last = 0;
+    io.len = (int)((uint32_t)4 << s.shift);
+    io.addr = 0x3000;
+    io.dma_end = dma_ended;
+    io.is_last = 0;
 
     fake_now = 0;
     int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000;
-    for (int i = 0; i < 20000 && s.io.len > 0; i++) {
+    for (int i = 0; i < 20000 && io.len > 0; i++) {
         fake_now += tick_ns;
         screamer_pace_cb(&s);
     }
-    assert(s.io.len == 0 && "small transfer with no voice should still complete");
+    assert(io.len == 0 && "small transfer with no voice should still complete");
     assert(!s.primed && "primed must clear once the ring drains with no voice");
 }
 
@@ -306,6 +316,9 @@ static void run_reprime_threshold_after_reopen(void)
     ScreamerState s;
     memset(&s, 0, sizeof(s));
     s.rate = 44100;
+    s.audio_be = (AudioBackend *)(uintptr_t)1;
+    DBDMA_io io = { 0 };
+    s.tx = &io;
     screamer_update_settings(&s);
 
     s.voice = (SWVoiceOut *)(uintptr_t)1;   /* "reopened" */
@@ -345,15 +358,18 @@ static void run_timer_armed_across_completion(void)
     ScreamerState s;
     memset(&s, 0, sizeof(s));
     s.rate = 44100;
+    s.audio_be = (AudioBackend *)(uintptr_t)1;
+    DBDMA_io io = { 0 };
+    s.tx = &io;
     screamer_update_settings(&s);
 
-    s.io.len = 100 << s.shift;
-    s.io.addr = 0x4000;
-    s.io.dma_end = dma_ended_check_timer;
+    io.len = 100 << s.shift;
+    io.addr = 0x4000;
+    io.dma_end = dma_ended_check_timer;
 
     fake_now = 0;
     int64_t tick_ns = NANOSECONDS_PER_SECOND / 1000;
-    for (int i = 0; i < 20 && s.io.len > 0; i++) {
+    for (int i = 0; i < 20 && io.len > 0; i++) {
         fake_now += tick_ns;
         timer_armed = false;            /* a dispatched timer is not pending */
         screamer_pace_cb(&s);
@@ -374,9 +390,8 @@ int main(void)
 {
     /* Bigger than SCREAMER_RING_FRAMES (8192) worth of stereo 16-bit frames,
      * so the ring must actually be drained (not just big enough) to finish.
-     * Frame-aligned (4 bytes/frame at shift=2) -- a real DMA transfer always
-     * is, and an unaligned length can never fully drain regardless of this
-     * fix (the trailing partial frame is never enough to move). */
+     * Frame-aligned (4 bytes/frame at shift=2); tests/qtest/screamer-test.c
+     * covers a length that is not. */
     run_settings_then_ticks(8192 * 4 * 3 + 400);
     puts("screamer: no-voice DMA drains instead of stalling: PASS");
 
