@@ -12,11 +12,11 @@ unmodified; its 3D engine is translated to Metal on the host.
 
 | Guest | With the card, Metal | With the card, Linux | Standard VGA |
 |---|---|---|---|
-| Mac OS 9.2 | not tried | desktop | desktop |
+| Mac OS 9.2 | desktop; 3D not tried | desktop | desktop |
 | Mac OS X 10.3.0 Panther | desktop, Chess | not tried | not tried |
-| Mac OS X 10.4.11 Tiger | desktop, Quartz Extreme, Core Image, OpenGL games | stops at the grey start-up screen | desktop |
+| Mac OS X 10.4.11 Tiger | desktop, Quartz Extreme, Core Image, OpenGL games, Chess in 3D | stops at the grey start-up screen | desktop |
 
-Leopard has not been tried. The `m68k` target (`q800`) has no change of its own;
+The cocoa window has not been tried by hand.  Leopard has not been tried. The `m68k` target (`q800`) has no change of its own;
 QEMU emulates no Macintosh SE.
 
 ## Build
@@ -82,7 +82,7 @@ Without the card, on any host: replace the lines from `-vga none` to
 
 | Property | Default | Meaning |
 |---|---|---|
-| `ati-radeon-9700,vgamem_mb=N` | 128 | Video memory: a power of two, 8 to 256 |
+| `ati-radeon-9700,vgamem_mb=N` | 128 | Video memory: a power of two, 8 to 256. The host allocates 16 MB more, which the guest cannot reach, for render targets placed in AGP memory |
 | `ati-radeon-9700,host-aspect-modes=on` | off | Also offer modes shaped like a notched Mac screen |
 | `ati-radeon-9700,biosrom=FILE` | none | A card ROM image to place at the start of video memory |
 | `ati-radeon-9700,romfile=FILE` | none | PCI option ROM; give it empty (`romfile=`) as above |
@@ -113,6 +113,9 @@ The branch also changes things every PowerPC guest sees:
 |---|---|
 | Mac OS X with the card and no Metal (every Linux host) stops at the grey start-up screen. Tiger's log goes quiet after a few thousand draws with the software renderer, which draws only textured quads; it was the same before the latest device fixes, and the cause is not known. | Use `-vga std` |
 | The command ring or an indirect buffer can be lost, after which a game freezes (seen with long 3D sessions). QEMU prints `IB lost diag` or `RING lost diag`. | Restart the guest; see [the notes](docs/radeon/notes.md) |
+| Tiger's System Profiler says VRAM (Total) 256 MB for a 128 MB card. The guest's registry has `VRAM,totalsize` 128 MB and BAR0 (256 MB) is the same 128 MB twice, one aperture after the other. What the driver doubles is not yet known. | Nothing seen to go wrong with it |
+| Mac OS 9's System Profiler calls the card "Built-in display card". | Cosmetic |
+| Mac OS 9 starts at `-g`'s size and then changes to the size saved on its disk (standard VGA does the same). | Choose the size in the Monitors control panel |
 | Guest screenshots of 3D content come out wrong | Take the picture on the host |
 | Aleph One on Tiger falls back to software rendering with GLSL | Turn its shaders off |
 | `savevm`/`loadvm` carries the card's registers and 3D state, not the host's textures and pipelines, and has been tested only by the qtests | Do not rely on it for a running 3D game |
