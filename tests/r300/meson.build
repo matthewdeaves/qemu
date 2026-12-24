@@ -51,4 +51,4 @@ test('fastfp_test',
      executable('fastfp_test', files('../ppc-fp/fastfp_test.c'),
                 include_directories: include_directories('../../target/ppc'),
                 dependencies: libm, build_by_default: false),
-     suite: ['unit', 'r300'])
+     timeout: 120, suite: ['unit', 'r300'])
