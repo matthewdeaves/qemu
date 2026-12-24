@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Mutation testing of the code cut free as plain C: hw/display/r300 and the
-PowerPC fast path arithmetic (target/ppc/fastfp.h).
+"""Mutation testing of the code cut free as plain C: hw/display/r300 (with the
+PM4 framing), Screamer's DMA copy, the PowerPC BAT arithmetic and the fast
+path arithmetic (target/ppc/fastfp.h).
 
 usage: tests/mutants.py [--comparisons] [workdir]    (default: build/mutants)
 
@@ -16,9 +17,6 @@ Exit status 1 if fewer than 80 % are caught.  The survivors are listed by
 file and line, and are in workdir/mutants.sqlite.
 
 A whole run takes hours.
-
-Not covered: PM4 framing, Screamer's transfer and the BAT code are inside
-QEMU's device and CPU files, where Mull cannot take them alone.
 """
 import os
 import shutil
@@ -32,7 +30,10 @@ SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c']
 # over, so the programs are built with a small one.
 TESTS = ['test_pvs', 'test_us', 'test_draw', 'test_features', 'test_upload',
          'test_clear', 'test_vs_build', 'test_writeback', 'test_state_ports',
-         'test_panther_resolve', 'test_limits', 'test_cache']
+         'test_panther_resolve', 'test_limits', 'test_cache',
+         'test_pm4_framing']
+# Tests of plain C that lives in headers, one source file each
+HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c']
 MUTATE = """mutators: [%s]
 excludePaths: [tests/, /usr/]
 """
@@ -69,6 +70,11 @@ def main():
         subprocess.check_call(
             cc + [os.path.join(ROOT, 'tests/r300', name + '.c'), *objects,
                   '-lm', '-o', programs[-1]])
+    for source in HEADER_TESTS:
+        name = os.path.basename(source)[:-2]
+        programs.append(os.path.join(out, name))
+        subprocess.check_call(
+            cc + [os.path.join(ROOT, source), '-o', programs[-1]])
     programs.append(os.path.join(out, 'fastfp_test'))
     subprocess.check_call(
         cc + ['-I', os.path.join(ROOT, 'target/ppc'),

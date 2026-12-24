@@ -18,7 +18,8 @@ libm = cc.find_library('m', required: false)
 foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_upload', 'test_clear', 'test_vs_build',
                 'test_writeback', 'test_state_ports',
-                'test_panther_resolve', 'test_limits', 'test_cache']
+                'test_panther_resolve', 'test_limits', 'test_cache',
+                'test_pm4_framing']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
                    dependencies: libm, build_by_default: false)
   # MallocPreScribble: macOS fills new allocations, so a scratch array that
@@ -45,6 +46,17 @@ foreach name : ['test_cp_reads', 'test_pm4_ring', 'test_pm4_ring_flow',
 endforeach
 test('test_screamer_no_voice', python,
      args: files('../audio/test_screamer_no_voice.py'), env: {'CC': host_cc},
+     suite: ['unit', 'r300'])
+
+test('test_screamer_ring',
+     executable('test_screamer_ring',
+                files('../audio/test_screamer_ring.c'),
+                build_by_default: false),
+     suite: ['unit', 'r300'])
+
+test('bat_test',
+     executable('bat_test', files('../ppc-bat/bat_test.c'),
+                build_by_default: false),
      suite: ['unit', 'r300'])
 
 test('fastfp_test',
