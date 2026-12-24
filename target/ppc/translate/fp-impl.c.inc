@@ -432,6 +432,7 @@ static void gen_mcrfs(DisasContext *ctx)
     bfa = crfS(ctx->opcode);
     nibble = 7 - bfa;
     shift = 4 * nibble;
+    gen_helper_fpscr_sync(tcg_env);
     tcg_gen_shri_tl(tmp, cpu_fpscr, shift);
     tcg_gen_trunc_tl_i32(cpu_crf[crfD(ctx->opcode)], tmp);
     tcg_gen_andi_i32(cpu_crf[crfD(ctx->opcode)], cpu_crf[crfD(ctx->opcode)],
@@ -450,6 +451,7 @@ static TCGv_i64 place_from_fpscr(int rt, uint64_t mask)
     TCGv_i64 fpscr = tcg_temp_new_i64();
     TCGv_i64 fpscr_masked = tcg_temp_new_i64();
 
+    gen_helper_fpscr_sync(tcg_env);
     tcg_gen_extu_tl_i64(fpscr, cpu_fpscr);
     tcg_gen_andi_i64(fpscr_masked, fpscr, mask);
     set_fpr(rt, fpscr_masked);

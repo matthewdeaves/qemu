@@ -16,6 +16,9 @@
  * inexact (FI, and with it XX and FX), worked out from the rounding error of
  * the operation itself (error-free transformations) rather than from the host's
  * exception flags, which are slow to clear and read.
+ *
+ * inexact may be NULL: then only the result is worked out, and the same call
+ * with the same arguments can be made later to learn whether it was inexact.
  */
 #ifndef PPC_FASTFP_H
 #define PPC_FASTFP_H
@@ -82,8 +85,9 @@ static inline double ppc_ff_sum_error(double a, double b, double s)
 }
 
 /* fadd, fsub, fmul, fdiv and their single forms */
-static inline bool ppc_fastfp_ab(uint32_t op, uint64_t a, uint64_t b,
-                                 uint64_t *ret, bool *inexact)
+static inline __attribute__((always_inline))
+bool ppc_fastfp_ab(uint32_t op, uint64_t a, uint64_t b,
+                   uint64_t *ret, bool *inexact)
 {
     double x = ppc_ff_d(a), y = ppc_ff_d(b), r;
     bool single = op & 1;
@@ -104,7 +108,9 @@ static inline bool ppc_fastfp_ab(uint32_t op, uint64_t a, uint64_t b,
     *ret = ppc_ff_u(r);
     if (r == 0) {
         /* a zero that is exact; the others are underflows */
-        *inexact = false;
+        if (inexact) {
+            *inexact = false;
+        }
         switch (op & ~1u) {
         case PPC_FF_ADD:
         case PPC_FF_SUB:
@@ -124,22 +130,24 @@ static inline bool ppc_fastfp_ab(uint32_t op, uint64_t a, uint64_t b,
         double z = (op & ~1u) == PPC_FF_SUB ? -y : y;
         double s = x + z;
 
-        *inexact = ppc_ff_sum_error(x, z, s) != 0 || s != r;
+        if (inexact) {
+            *inexact = ppc_ff_sum_error(x, z, s) != 0 || s != r;
+        }
         break;
     }
     case PPC_FF_MUL:
         /* the product of two singles is exact in double */
-        *inexact = single ? x * y != r : fma(x, y, -r) != 0;
+        if (inexact) {
+            *inexact = single ? x * y != r : fma(x, y, -r) != 0;
+        }
         break;
     default:
-        if (single) {
-            *inexact = r * y != x;
-        } else {
-            /* the remainder of a tiny dividend could itself underflow */
-            if (fabs(x) < PPC_FF_TINY) {
-                return false;
-            }
-            *inexact = fma(r, y, -x) != 0;
+        /* the remainder of a tiny dividend could itself underflow */
+        if (!single && fabs(x) < PPC_FF_TINY) {
+            return false;
+        }
+        if (inexact) {
+            *inexact = single ? r * y != x : fma(r, y, -x) != 0;
         }
         break;
     }
@@ -147,8 +155,9 @@ static inline bool ppc_fastfp_ab(uint32_t op, uint64_t a, uint64_t b,
 }
 
 /* fmadd, fmsub, fnmadd, fnmsub and their single forms: +-(a * c +- b) */
-static inline bool ppc_fastfp_acb(uint32_t op, uint64_t a, uint64_t c,
-                                  uint64_t b, uint64_t *ret, bool *inexact)
+static inline __attribute__((always_inline))
+bool ppc_fastfp_acb(uint32_t op, uint64_t a, uint64_t c,
+                    uint64_t b, uint64_t *ret, bool *inexact)
 {
     double x = ppc_ff_d(a), y = ppc_ff_d(c), z = ppc_ff_d(b), r, p;
     int kind = (op - PPC_FF_MADD) >> 1;
@@ -171,12 +180,16 @@ static inline bool ppc_fastfp_acb(uint32_t op, uint64_t a, uint64_t c,
             if (s != 0) {
                 return false;                    /* underflow */
             }
-            *inexact = false;
+            if (inexact) {
+                *inexact = false;
+            }
         } else {
             if (!ppc_ff_in_range_single(r)) {
                 return false;
             }
-            *inexact = ppc_ff_sum_error(p, z, s) != 0 || s != r;
+            if (inexact) {
+                *inexact = ppc_ff_sum_error(p, z, s) != 0 || s != r;
+            }
         }
     } else {
         r = fma(x, y, z);
@@ -185,13 +198,17 @@ static inline bool ppc_fastfp_acb(uint32_t op, uint64_t a, uint64_t c,
             if (x != 0 && y != 0) {
                 return false;
             }
-            *inexact = false;
+            if (inexact) {
+                *inexact = false;
+            }
         } else {
             if (!ppc_ff_in_range(r)) {
                 return false;
             }
             if (x == 0 || y == 0) {
-                *inexact = false;                /* r is z */
+                if (inexact) {
+                    *inexact = false;            /* r is z */
+                }
             } else {
                 /*
                  * Boldo and Muller, "Exact and approximated error of the FMA".
@@ -206,12 +223,14 @@ static inline bool ppc_fastfp_acb(uint32_t op, uint64_t a, uint64_t c,
                 if (!ppc_ff_in_range(p)) {
                     return false;
                 }
-                p_err = fma(x, y, -p);
-                a1 = z + p_err;
-                a2 = ppc_ff_sum_error(z, p_err, a1);
-                b1 = p + a1;
-                b2 = ppc_ff_sum_error(p, a1, b1);
-                *inexact = ((b1 - r) + b2) + a2 != 0;
+                if (inexact) {
+                    p_err = fma(x, y, -p);
+                    a1 = z + p_err;
+                    a2 = ppc_ff_sum_error(z, p_err, a1);
+                    b1 = p + a1;
+                    b2 = ppc_ff_sum_error(p, a1, b1);
+                    *inexact = ((b1 - r) + b2) + a2 != 0;
+                }
             }
         }
     }

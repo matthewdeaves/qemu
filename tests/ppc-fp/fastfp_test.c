@@ -151,6 +151,15 @@ int main(void)
                         : ppc_fastfp_ab(op, a, b, &ret, &inexact))) {
                 continue;
             }
+            /* without the inexact test the answer must be the same */
+            uint64_t alone = 0;
+            if (!(fused ? ppc_fastfp_acb(op, a, c, b, &alone, NULL)
+                        : ppc_fastfp_ab(op, a, b, &alone, NULL)) ||
+                alone != ret) {
+                if (bad++ < 8) {
+                    printf("op %u: NULL inexact changes the answer\n", op);
+                }
+            }
             want = ppc_ff_u(reference(op, ppc_ff_d(a),
                                       ppc_ff_d(fused ? c : b),
                                       ppc_ff_d(b), &flags));

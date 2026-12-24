@@ -375,7 +375,7 @@ static FadumpRegEntry *populate_cpu_reg_entries(CPUState *cpu,
     REG_ENTRY(EBBHR, env->spr[SPR_EBBHR]);
     REG_ENTRY(EBBRR, env->spr[SPR_EBBRR]);
 
-    REG_ENTRY(FPSCR, env->fpscr);
+    REG_ENTRY(FPSCR, ppc_fpscr_value(env));
     REG_ENTRY(FSCR, env->spr[SPR_FSCR]);
 
     /* Save the GPRs */

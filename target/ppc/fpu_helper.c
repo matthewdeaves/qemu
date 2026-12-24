@@ -191,6 +191,7 @@ static void finish_invalid_op_arith(CPUPPCState *env, int op,
                                     bool set_fpcc, uintptr_t retaddr)
 {
     env->fpscr &= ~(FP_FR | FP_FI);
+    env->ff_pending = 0;
     if (!(env->fpscr & FP_VE)) {
         if (set_fpcc) {
             env->fpscr &= ~FP_FPCC;
@@ -278,6 +279,7 @@ static void float_invalid_op_vxcvi(CPUPPCState *env, bool set_fpcc,
 {
     env->fpscr |= FP_VXCVI;
     env->fpscr &= ~(FP_FR | FP_FI);
+    env->ff_pending = 0;
     if (!(env->fpscr & FP_VE)) {
         if (set_fpcc) {
             env->fpscr &= ~FP_FPCC;
@@ -291,6 +293,7 @@ static inline void float_zero_divide_excp(CPUPPCState *env, uintptr_t raddr)
 {
     env->fpscr |= FP_ZX;
     env->fpscr &= ~(FP_FR | FP_FI);
+    env->ff_pending = 0;
     /* Update the floating-point exception summary */
     env->fpscr |= FP_FX;
     if (env->fpscr & FP_ZE) {
@@ -356,10 +359,16 @@ static inline void float_inexact_excp(CPUPPCState *env)
     }
 }
 
+/* before translated code reads cpu_fpscr for anything that may include FI */
+void HELPER(fpscr_sync)(CPUPPCState *env)
+{
+    ppc_fpscr_sync(env);
+}
+
 void HELPER(fpscr_clrbit)(CPUPPCState *env, uint32_t bit)
 {
     uint32_t mask = 1u << bit;
-    if (env->fpscr & mask) {
+    if (ppc_fpscr_sync(env) & mask) {
         ppc_store_fpscr(env, env->fpscr & ~(target_ulong)mask);
     }
 }
@@ -367,7 +376,7 @@ void HELPER(fpscr_clrbit)(CPUPPCState *env, uint32_t bit)
 void HELPER(fpscr_setbit)(CPUPPCState *env, uint32_t bit)
 {
     uint32_t mask = 1u << bit;
-    if (!(env->fpscr & mask)) {
+    if (!(ppc_fpscr_sync(env) & mask)) {
         ppc_store_fpscr(env, env->fpscr | mask);
     }
 }
@@ -383,7 +392,7 @@ void HELPER(store_fpscr)(CPUPPCState *env, uint64_t val, uint32_t nibbles)
             mask |= (target_ulong) 0xf << (4 * i);
         }
     }
-    val = (val & mask) | (env->fpscr & ~mask);
+    val = (val & mask) | (ppc_fpscr_sync(env) & ~mask);
     ppc_store_fpscr(env, val);
 }
 
@@ -456,6 +465,7 @@ static void do_float_check_status(CPUPPCState *env, bool change_fi,
         float_inexact_excp(env);
     }
     if (change_fi) {
+        env->ff_pending = 0;
         env->fpscr = FIELD_DP64(env->fpscr, FPSCR, FI,
                                 !!(status & float_flag_inexact));
     }
@@ -3682,13 +3692,9 @@ static inline bool fastfp_ok(CPUPPCState *env)
                                       FP_NI | FP_RN));
 }
 
-/*
- * FPRF, FI, XX and FX for a result of the fast path, which is a zero or a
- * normal number.  FR is left alone, as the softfloat path leaves it.
- */
-static inline void fastfp_status(CPUPPCState *env, uint64_t r, bool inexact)
+/* FPRF of a result of the fast path, which is a zero or a normal number */
+static inline target_ulong fastfp_fprf(uint64_t r)
 {
-    target_ulong fpscr = env->fpscr & ~(FP_FPRF | FP_FI);
     target_ulong fprf;
 
     if (likely(r << 1)) {
@@ -3696,11 +3702,44 @@ static inline void fastfp_status(CPUPPCState *env, uint64_t r, bool inexact)
     } else {
         fprf = (r >> 63) ? 0x12 : 0x02;
     }
-    fpscr |= fprf << FPSCR_FPRF;
+    return fprf << FPSCR_FPRF;
+}
+
+/*
+ * FPRF, FI, XX and FX for a result of the fast path.  FR is left alone, as
+ * the softfloat path leaves it.
+ */
+static inline void fastfp_status(CPUPPCState *env, uint64_t r, bool inexact)
+{
+    target_ulong fpscr = env->fpscr & ~(FP_FPRF | FP_FI);
+
+    fpscr |= fastfp_fprf(r);
     if (inexact) {
         fpscr |= FP_FI | FP_XX | FP_FX;
     }
     env->fpscr = fpscr;
+    env->ff_pending = 0;
+}
+
+/*
+ * XX and FX are sticky: with both set, the only thing an inexact result still
+ * changes is FI, which is overwritten by the next operation and hardly ever
+ * read.  Keep the operation instead of working it out.
+ */
+static inline bool fastfp_fi_can_wait(CPUPPCState *env)
+{
+    return (env->fpscr & (FP_XX | FP_FX)) == (FP_XX | FP_FX);
+}
+
+static inline void fastfp_defer(CPUPPCState *env, uint64_t r, uint32_t op,
+                                uint64_t a, uint64_t b, uint64_t c)
+{
+    env->ff_a = a;
+    env->ff_b = b;
+    env->ff_c = c;
+    env->ff_pending = op + 1;
+    /* FPRF now; FI is left stale until ppc_fpscr_sync() */
+    env->fpscr = (env->fpscr & ~(target_ulong)FP_FPRF) | fastfp_fprf(r);
 }
 
 uint64_t HELPER(fastfp_ab)(CPUPPCState *env, uint64_t a, uint64_t b,
@@ -3710,9 +3749,16 @@ uint64_t HELPER(fastfp_ab)(CPUPPCState *env, uint64_t a, uint64_t b,
     uint64_t r;
     bool inexact;
 
-    if (likely(fastfp_ok(env) && ppc_fastfp_ab(op, a, b, &r, &inexact))) {
-        fastfp_status(env, r, inexact);
-        return r;
+    if (likely(fastfp_ok(env))) {
+        if (likely(fastfp_fi_can_wait(env))) {
+            if (likely(ppc_fastfp_ab(op, a, b, &r, NULL))) {
+                fastfp_defer(env, r, op, a, b, 0);
+                return r;
+            }
+        } else if (ppc_fastfp_ab(op, a, b, &r, &inexact)) {
+            fastfp_status(env, r, inexact);
+            return r;
+        }
     }
     /* exact softfloat path, as the four separate helpers would do it */
     set_float_exception_flags(0, &env->fp_status);
@@ -3752,10 +3798,16 @@ uint64_t HELPER(fastfp_acb)(CPUPPCState *env, uint64_t a, uint64_t c,
     uint64_t r;
     bool inexact;
 
-    if (likely(fastfp_ok(env) &&
-               ppc_fastfp_acb(op, a, c, b, &r, &inexact))) {
-        fastfp_status(env, r, inexact);
-        return r;
+    if (likely(fastfp_ok(env))) {
+        if (likely(fastfp_fi_can_wait(env))) {
+            if (likely(ppc_fastfp_acb(op, a, c, b, &r, NULL))) {
+                fastfp_defer(env, r, op, a, b, c);
+                return r;
+            }
+        } else if (ppc_fastfp_acb(op, a, c, b, &r, &inexact)) {
+            fastfp_status(env, r, inexact);
+            return r;
+        }
     }
     set_float_exception_flags(0, &env->fp_status);
     uint64_t ret = single ? do_fmadds(env, a, c, b, mflags[kind], ra)

@@ -6,6 +6,11 @@
  * to memory; run.py runs the image with the host fast path and again with
  * PPC_STRICT_FP=1 (softfloat) and the two dumps must be identical.
  *
+ * Sequences: operations one after another with nothing in between, and at
+ * random places something that looks at FPSCR (mffs, mcrfs, a record form) or
+ * changes it (mtfsb0/1, mtfsf, mtfsfi).  The fast path leaves FI unworked
+ * until one of these, so the single cases above cannot see it.
+ *
  * lfs/stfs and lmw/stmw: checked here, against the architecture's DOUBLE and
  * SINGLE conversions written in integers, and against single word accesses.
  */
@@ -16,6 +21,8 @@ typedef unsigned long long u64;
 #define BENCH    ((volatile u32 *)0x00010100)
 #define RECORDS  ((u32 *)0x01000000)           /* result hi, lo, FPSCR */
 #define CASES    40000                         /* per operation and state */
+#define SEQ      ((u32 *)0x02000000)           /* result hi, lo, what was seen */
+#define STEPS    400000
 #define MAGIC    0x46505431                    /* "FPT1" */
 
 static u64 seed = 0x243f6a8885a308d3ULL;
@@ -199,6 +206,129 @@ static void arithmetic(void)
     }
 }
 
+/* one operation on whatever FPSCR holds; CR1 too for a record form */
+#define SOP(name, insn)                                                      \
+static void name(const u64 *a, const u64 *c, const u64 *b, u32 *rec)         \
+{                                                                            \
+    u64 r;                                                                   \
+    u32 cr;                                                                  \
+    __asm__ volatile("lfd 1,%2\n lfd 2,%3\n lfd 3,%4\n"                     \
+                     insn "\n stfd 4,%0\n mfcr %1\n"                         \
+                     : "=m"(r), "=r"(cr)                                     \
+                     : "m"(*a), "m"(*c), "m"(*b)                             \
+                     : "fr1", "fr2", "fr3", "fr4", "cr1");                   \
+    rec[0] = r >> 32;                                                        \
+    rec[1] = (u32)r;                                                         \
+    rec[2] = cr & 0x0f000000;                                                \
+}
+
+SOP(s_fadd, "fadd 4,1,3")       SOP(s_fadds, "fadds 4,1,3")
+SOP(s_fsub, "fsub 4,1,3")       SOP(s_fsubs, "fsubs 4,1,3")
+SOP(s_fmul, "fmul 4,1,2")       SOP(s_fmuls, "fmuls 4,1,2")
+SOP(s_fdiv, "fdiv 4,1,3")       SOP(s_fdivs, "fdivs 4,1,3")
+SOP(s_fmadd, "fmadd 4,1,2,3")   SOP(s_fmadds, "fmadds 4,1,2,3")
+SOP(s_fmsub, "fmsub 4,1,2,3")   SOP(s_fmsubs, "fmsubs 4,1,2,3")
+SOP(s_fnmadd, "fnmadd 4,1,2,3") SOP(s_fnmadds, "fnmadds 4,1,2,3")
+SOP(s_fnmsub, "fnmsub 4,1,2,3") SOP(s_fnmsubs, "fnmsubs 4,1,2,3")
+SOP(s_rec, "fmadd. 4,1,2,3")    SOP(s_recs, "fdivs. 4,1,3")
+SOP(s_frsp, "frsp 4,1")         /* not a fast path, but it writes FI */
+SOP(s_fcmp, "fcmpu 1,1,3\n fmr 4,1")
+
+typedef void (*seq_fn)(const u64 *, const u64 *, const u64 *, u32 *);
+
+static const seq_fn seq_ops[] = {
+    s_fadd, s_fadds, s_fsub, s_fsubs, s_fmul, s_fmuls, s_fdiv, s_fdivs,
+    s_fmadd, s_fmadds, s_fmsub, s_fmsubs,
+    s_fnmadd, s_fnmadds, s_fnmsub, s_fnmsubs,
+    s_rec, s_recs, s_frsp, s_fcmp,
+};
+#define NSEQ (sizeof(seq_ops) / sizeof(seq_ops[0]))
+
+static u32 mffs(void)
+{
+    u64 v;
+
+    __asm__ volatile("mffs 5\n stfd 5,%0" : "=m"(v) : : "fr5");
+    return (u32)v;
+}
+
+#define MCRFS(n)                                                             \
+    case n:                                                                  \
+        __asm__ volatile("mcrfs 7,%1\n mfcr %0" : "=r"(cr) : "i"(n) : "cr7");\
+        break;
+
+static u32 mcrfs(u32 field)
+{
+    u32 cr = 0;
+
+    switch (field) {
+    MCRFS(0) MCRFS(1) MCRFS(2) MCRFS(3) MCRFS(4) MCRFS(5)
+    }
+    return cr & 0xf;
+}
+
+static void set_fpscr(u32 v)
+{
+    u64 d = v;
+
+    __asm__ volatile("lfd 0,%0\n mtfsf 255,0" : : "m"(d) : "fr0");
+}
+
+/* XX and FX are what put the fast path into its lazy state */
+#define STICKY 0x82000000u
+
+static void sequences(void)
+{
+    u32 *rec = SEQ;
+
+    set_fpscr(0);
+    for (u32 i = 0; i < STEPS; i++, rec += 3) {
+        u32 what = (u32)rnd() % 32;
+        u32 r = (u32)rnd();
+
+        rec[0] = rec[1] = rec[2] = 0;
+        switch (what) {
+        case 0:
+        case 1:
+            rec[2] = mffs();
+            break;
+        case 2:
+            rec[2] = mcrfs(r % 6);
+            break;
+        case 3:                             /* FX, XX, FI, OX, FR */
+            switch (r % 5) {
+            case 0: __asm__ volatile("mtfsb0 0"); break;
+            case 1: __asm__ volatile("mtfsb0 6"); break;
+            case 2: __asm__ volatile("mtfsb0 14"); break;
+            case 3: __asm__ volatile("mtfsb0 3"); break;
+            default: __asm__ volatile("mtfsb1 14"); break;
+            }
+            break;
+        case 4:                             /* any state, rounding and all */
+            set_fpscr(r & ((r & 0x100) ? 0xffffffffu : 0xffffff00u));
+            break;
+        case 5:
+        case 6:
+            set_fpscr(STICKY | (r & 0x1f000));
+            break;
+        case 7:                             /* XX and FX without FI, mtfsfi */
+            switch (r % 3) {
+            case 0: __asm__ volatile("mtfsfi 0,8"); break;
+            case 1: __asm__ volatile("mtfsfi 1,2"); break;
+            default: __asm__ volatile("mtfsfi 7,0"); break;
+            }
+            break;
+        default: {
+            u32 kind = (r >> 8 & 7) < 6 ? 1 + r % 3 : (r >> 16) % 7;
+            u64 a = operand(kind), b = operand(kind), c = operand(kind);
+
+            seq_ops[(r >> 20) % NSEQ](&a, &c, &b, rec);
+            break;
+        }
+        }
+    }
+}
+
 static u32 check_lfs(u32 w)
 {
     u64 got;
@@ -311,9 +441,22 @@ static void bench(void)
 int main(void)
 {
     arithmetic();
+    sequences();
     conversions();
     multiple();
     bench();
+    /*
+     * Leave an inexact result that nothing has looked at, for run.py to read
+     * FPSCR[FI] through the monitor.
+     */
+    set_fpscr(STICKY);
+    {
+        static const u64 v[2] = { 0x3ff0000000000000ULL,
+                                  0x4008000000000000ULL };
+
+        __asm__ volatile("lfd 1,0(%0)\n lfd 2,8(%0)\n fdiv 3,1,2"
+                         :: "b"(v) : "fr1", "fr2", "fr3");
+    }
     __asm__ volatile("sync" ::: "memory");
     STATUS[0] = MAGIC;
     return 0;

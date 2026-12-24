@@ -1365,6 +1365,14 @@ struct CPUArchState {
     float_status vec_status;
     float_status fp_status; /* Floating point execution context */
     target_ulong fpscr;     /* Floating point status and control register */
+    /*
+     * The fast FP path leaves FPSCR[FI] of its last result to be worked out
+     * when somebody looks: ff_pending is the operation (PPC_FF_* + 1, 0 for
+     * none), then its operands.  Read fpscr with ppc_fpscr_value() or after
+     * ppc_fpscr_sync().
+     */
+    uint32_t ff_pending;
+    uint64_t ff_a, ff_b, ff_c;
 
     /* Internal devices resources */
     ppc_tb_t *tb_env;      /* Time base and decrementer */
@@ -1712,6 +1720,10 @@ void cpu_ppc_set_1lpar(PowerPCCPU *cpu);
 #endif
 
 void ppc_store_fpscr(CPUPPCState *env, target_ulong val);
+/* FPSCR with nothing left to work out; does not change env */
+target_ulong ppc_fpscr_value(const CPUPPCState *env);
+/* work out what is pending into env->fpscr, and return it */
+target_ulong ppc_fpscr_sync(CPUPPCState *env);
 void helper_hfscr_facility_check(CPUPPCState *env, uint32_t bit,
                                  const char *caller, uint32_t cause);
 

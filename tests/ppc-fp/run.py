@@ -12,10 +12,13 @@ The program runs from RAM (too big for the firmware window, where the NVRAM
 sits at 0xfff04000): -device loader puts it there and a three instruction
 firmware jumps to it.
 
-Needs clang with the PowerPC target, ld.lld and llvm-objcopy.
+Like tests/ppc-vmx/run.py and the other bare-metal checks in this tree, this is
+a script run by hand or by CI, not a meson test: it needs a PowerPC cross
+compiler.  Needs clang with the PowerPC target, ld.lld and llvm-objcopy.
 """
 import importlib.util
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -38,6 +41,8 @@ STATUS = 0x10000
 BENCH = 0x10100
 RECORDS = 0x1000000
 CASES = 40000
+SEQ = 0x2000000
+STEPS = 400000
 OPS = ('fadd fadds fsub fsubs fmul fmuls fdiv fdivs fmadd fmadds fmsub '
        'fmsubs fnmadd fnmadds fnmsub fnmsubs').split()
 BENCHES = ['fmadd/fmadds/fadd loop', 'lfs/stfs loop', 'lmw/stmw of 18']
@@ -65,7 +70,8 @@ def build(out):
 
 
 def run_image(img, out, strict):
-    """Run the image; return (status words, bench ticks, records)."""
+    """Run the image; return (status, bench ticks, records, sequences, FPSCR
+    as the monitor shows it)."""
     sock = os.path.join(out, 'mon.sock')
     dump = os.path.join(out, 'records.bin')
     if os.path.exists(sock):
@@ -90,7 +96,11 @@ def run_image(img, out, strict):
         mon.cmd(f'pmemsave {RECORDS:#x} {SIZE:#x} "{dump}"')
         with open(dump, 'rb') as f:
             records = f.read()
-        return status, ticks, records
+        mon.cmd(f'pmemsave {SEQ:#x} {STEPS * 12:#x} "{dump}"')
+        with open(dump, 'rb') as f:
+            sequences = f.read()
+        fpscr = re.search(r'FPSCR ([0-9a-f]+)', mon.cmd('info registers'))
+        return status, ticks, records, sequences, fpscr.group(1)
     finally:
         q.kill()
         q.wait()
@@ -122,15 +132,28 @@ def compare(fast, strict):
     return total
 
 
+def compare_sequences(fast, strict):
+    """Count the steps of the random sequences that differ; show the first."""
+    differ = [off for off in range(0, STEPS * 12, 12)
+              if fast[off:off + 12] != strict[off:off + 12]]
+    if differ:
+        off = differ[0]
+        print(f'FAIL sequences: first difference at step {off // 12}: fast '
+              f'{fast[off:off + 12].hex(" ", 4)}, softfloat '
+              f'{strict[off:off + 12].hex(" ", 4)}')
+    return len(differ)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='ppc-fp-') as out:
         img = build(out)
-        status, ticks, fast = run_image(img, out, False)
+        status, ticks, fast, seq, fpscr = run_image(img, out, False)
         for name, t in zip(BENCHES, ticks):
             print(f'bench {name:28s} {t / 25_000:8.1f} ms')  # 25 MHz timebase
         if BENCH_ONLY:
             return 0
-        strict_status, _, strict = run_image(img, out, True)
+        strict_status, _, strict, strict_seq, strict_fpscr = run_image(
+            img, out, True)
     fails = 0
     for i, name in enumerate(('lfs', 'stfs', 'lmw', 'stmw'), 1):
         for run, words in (('fast', status), ('strict', strict_status)):
@@ -140,9 +163,15 @@ def main():
     if len(fast) != SIZE or len(strict) != SIZE:
         sys.exit('short memory dump')
     differ = compare(fast, strict)
+    if len(seq) != STEPS * 12 or len(strict_seq) != STEPS * 12:
+        sys.exit('short memory dump')
+    seq_differ = compare_sequences(seq, strict_seq)
+    print(f'{STEPS} sequence steps, {seq_differ} differ from softfloat')
+    if fpscr != strict_fpscr:
+        print(f'FAIL monitor: FPSCR {fpscr}, softfloat {strict_fpscr}')
     print(f'{SIZE // 12} arithmetic cases, {differ} differ from softfloat; '
           f'{fails} load/store failures')
-    return 1 if differ or fails else 0
+    return 1 if differ or seq_differ or fails or fpscr != strict_fpscr else 0
 
 
 if __name__ == '__main__':
