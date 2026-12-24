@@ -5951,6 +5951,7 @@ static uint64_t g_r200_view_clock;
 static id<MTLCommandBuffer> g_r200_cb;
 static id<MTLCommandBuffer> g_r200_inflight;   /* newest committed, unwaited */
 static id<MTLRenderCommandEncoder> g_r200_enc;
+static uint64_t g_r200_enc_serial;    /* changes with every pass begun or ended */
 static id<MTLFence> g_r200_split_fence;
 static bool g_r200_fence_pending;
 static R200TexKey g_r200_enc_key;
@@ -6417,12 +6418,14 @@ static void r200_end_encoder(void)
         [g_r200_enc endEncoding];
         [g_r200_enc release];
         g_r200_enc = nil;
+        g_r200_enc_serial++;
     }
     g_r200_enc_depth_off = ~0u;
 }
 
 static bool r200_begin_encoder(MTLRenderPassDescriptor *rp)
 {
+    g_r200_enc_serial++;
     g_r200_enc = [[g_r200_cb renderCommandEncoderWithDescriptor:rp] retain];
     if (!g_r200_enc) {
         /* A message to nil would silently discard the pending dependency. */
@@ -6562,6 +6565,7 @@ static void metal_fill_notify_r200(void *opaque, uint32_t offset, uint32_t pitch
                 [g_r200_enc endEncoding];
                 [g_r200_enc release];
                 g_r200_enc = nil;
+                g_r200_enc_serial++;
             }
             g_r200_enc_depth_off = ~0u;
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -7187,6 +7191,69 @@ static void r300_metal_warn(uint32_t bit, const char *msg)
 }
 
 /*
+ * A guest can make shaders without end.  A full table is emptied; a pass
+ * being encoded keeps its own hold on the pipeline it uses.
+ */
+#define R300_PIPES_MAX 4096
+
+/* Call with g_r300_pipes_lock held. */
+static void r300_pipes_flush(void)
+{
+    GHashTableIter it;
+    gpointer chain;
+
+    g_hash_table_iter_init(&it, g_r300_pipes);
+    while (g_hash_table_iter_next(&it, NULL, &chain)) {
+        for (R300Pipe *e = chain, *next; e; e = next) {
+            next = e->next;
+            [e->pipe release];
+            g_free(e);
+        }
+    }
+    g_hash_table_remove_all(g_r300_pipes);
+    g_r300_npipes = 0;
+}
+
+/*
+ * Remember what came of a key: the pipeline, or nil for a shader that will
+ * not compile, so that it is not tried again on every draw.
+ */
+static id<MTLRenderPipelineState> r300_pipeline_keep(uint64_t h,
+    uint32_t msl_id, uint32_t vs_id, const MTLPixelFormat *cfmt,
+    uint32_t ncb, MTLPixelFormat zfmt, id<MTLRenderPipelineState> p)
+{
+    pthread_mutex_lock(&g_r300_pipes_lock);
+    /* Someone else may have compiled and inserted this exact key while we
+     * were compiling ours (the BQL, dropped above, was never what
+     * serialised this). Keep theirs and release our redundant pipeline. */
+    for (R300Pipe *w = g_hash_table_lookup(g_r300_pipes, &h); w; w = w->next) {
+        if (w->msl_id == msl_id && w->vs_id == vs_id && w->ncb == ncb && w->zfmt == zfmt &&
+            ncb <= 4 && !memcmp(w->cfmt, cfmt, ncb * sizeof(*cfmt))) {
+            pthread_mutex_unlock(&g_r300_pipes_lock);
+            [p release];
+            return w->pipe;
+        }
+    }
+    if (g_r300_npipes >= R300_PIPES_MAX) {
+        r300_pipes_flush();
+    }
+    R300Pipe *e = g_new0(R300Pipe, 1);
+    e->msl_id = msl_id;
+    e->vs_id = vs_id;
+    memcpy(e->cfmt, cfmt, MIN(ncb, 4u) * sizeof(*cfmt));
+    e->ncb = ncb;
+    e->zfmt = zfmt;
+    e->pipe = p;                        /* the table owns the reference */
+    e->next = g_hash_table_lookup(g_r300_pipes, &h);      /* a fresh head */
+    g_hash_table_replace(g_r300_pipes, g_memdup2(&h, sizeof(h)), e);
+    if (++g_r300_npipes % 16 == 1 && r200_diag_on()) {
+        qemu_log("ppc-mac-gpu r300: %u fragment pipelines\n", g_r300_npipes);
+    }
+    pthread_mutex_unlock(&g_r300_pipes_lock);
+    return p;
+}
+
+/*
  * cfmt[0..ncb-1]: the colour buffers' formats; zfmt MTLPixelFormatInvalid
  * for a colour-only pass (r300_fs), else the format of the depth/stencil
  * buffer bound as colour attachment ncb (r300_fs_z).
@@ -7247,7 +7314,7 @@ static id<MTLRenderPipelineState> r300_pipeline(id<MTLDevice> dev,
         bql_lock();
         qemu_log("ppc-mac-gpu r300: shader compile failed: %s\n%s\n",
                  err.localizedDescription.UTF8String, msl);
-        return nil;
+        return r300_pipeline_keep(h, msl_id, vs_id, cfmt, ncb, zfmt, nil);
     }
     MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
     /* Compile vertex functions separately so safe math does not change
@@ -7261,7 +7328,7 @@ static id<MTLRenderPipelineState> r300_pipeline(id<MTLDevice> dev,
         bql_lock();
         qemu_log("ppc-mac-gpu r300: vertex compile failed: %s\n%s\n",
                  err.localizedDescription.UTF8String, vs_msl);
-        return nil;
+        return r300_pipeline_keep(h, msl_id, vs_id, cfmt, ncb, zfmt, nil);
     }
     pd.vertexFunction = [[vlib newFunctionWithName:@"r300_vs"] autorelease];
     pd.fragmentFunction = [[lib newFunctionWithName:
@@ -7290,35 +7357,8 @@ static id<MTLRenderPipelineState> r300_pipeline(id<MTLDevice> dev,
     if (!p) {
         qemu_log("ppc-mac-gpu r300: pipeline failed: %s\n",
                  err.localizedDescription.UTF8String);
-        return nil;
     }
-
-    pthread_mutex_lock(&g_r300_pipes_lock);
-    /* Someone else may have compiled and inserted this exact key while we
-     * were compiling ours (the BQL, dropped above, was never what
-     * serialised this). Keep theirs and release our redundant pipeline. */
-    for (R300Pipe *w = g_hash_table_lookup(g_r300_pipes, &h); w; w = w->next) {
-        if (w->msl_id == msl_id && w->vs_id == vs_id && w->ncb == ncb && w->zfmt == zfmt &&
-            ncb <= 4 && !memcmp(w->cfmt, cfmt, ncb * sizeof(*cfmt))) {
-            pthread_mutex_unlock(&g_r300_pipes_lock);
-            [p release];
-            return w->pipe;
-        }
-    }
-    R300Pipe *e = g_new0(R300Pipe, 1);
-    e->msl_id = msl_id;
-    e->vs_id = vs_id;
-    memcpy(e->cfmt, cfmt, MIN(ncb, 4u) * sizeof(*cfmt));
-    e->ncb = ncb;
-    e->zfmt = zfmt;
-    e->pipe = p;                        /* the table owns the reference */
-    e->next = g_hash_table_lookup(g_r300_pipes, &h);      /* a fresh head */
-    g_hash_table_replace(g_r300_pipes, g_memdup2(&h, sizeof(h)), e);
-    if (++g_r300_npipes % 16 == 1 && r200_diag_on()) {
-        qemu_log("ppc-mac-gpu r300: %u fragment pipelines\n", g_r300_npipes);
-    }
-    pthread_mutex_unlock(&g_r300_pipes_lock);
-    return p;
+    return r300_pipeline_keep(h, msl_id, vs_id, cfmt, ncb, zfmt, p);
 }
 
 /* ZB_ZPASS counter, bound at fragment buffer 1 of every R300 draw. */
@@ -8267,11 +8307,20 @@ static int metal_draw_r300(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         if (ncb != MAX(pkt->num_cb, 1u)) {
             return -1;                  /* the MSL declares targets we cannot bind */
         }
+        uint64_t serial = g_r200_enc_serial;
         id<MTLRenderPipelineState> pipe = r300_pipeline(dev, pkt->msl, pkt->msl_id,
                                                      pkt->vs_msl, pkt->vs_id, cpf, ncb,
                                                     pass_zpf);
         if (!pipe) {
             return -1;
+        }
+        if (serial != g_r200_enc_serial) {
+            /*
+             * The lock was let go to compile and our pass was ended
+             * meanwhile.  Start over: the pipeline is now at hand, so
+             * nothing lets go the second time.
+             */
+            return metal_draw_r300(opaque, vram_ptr, vram_size, pkt);
         }
         id<MTLRenderCommandEncoder> enc = g_r200_enc;
         [enc setRenderPipelineState:pipe];
