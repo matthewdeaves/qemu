@@ -6,7 +6,7 @@ card's 3D engine translated to Metal on the host. It also carries the PowerMac
 **Screamer** sound chip and a few Cocoa and PowerPC fixes.
 
 It is a short series of commits on a QEMU release tag, rebased onto each new
-release. [QemuMac](https://github.com/matthewdeaves/QemuMac) builds it
+release; it is now on QEMU v11.2.0. [QemuMac](https://github.com/matthewdeaves/QemuMac) builds it
 (`./install-deps.sh`, the Radeon choice) and turns the card on with
 `DISPLAY_GPU="radeon9700"`.
 
@@ -87,8 +87,9 @@ git push --force-with-lease origin radeon-9700
 ```
 
 Conflicts come almost only from QEMU's own API changes (the console, audio,
-qdev and vmstate APIs moved between 10.0 and 11.1); the device's files are new
-and do not conflict. Debug switches are listed at the top of
+qdev and vmstate APIs moved between 10.0 and 11.1; 11.2 moved more PowerPC
+instructions to decodetree and prefixed target helpers, so write `HELPER(x)`,
+not `helper_x`); the device's files are new and do not conflict. Debug switches are listed at the top of
 `hw/display/ppc_mac_gpu.c` and in its `trace` property.
 
 ### Tiger texture colours and adjacent lightmaps (2026-09-27)
