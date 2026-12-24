@@ -704,6 +704,17 @@ static void qemu_timer_cb(void *opaque)
 static void openpic_tmr_set_tmr(OpenPICTimer *tmr, uint32_t val, bool enabled)
 {
     uint64_t ns = ticks_to_ns(val & ~TCCR_TOG);
+
+    /*
+     * Only the Freescale models create the timers, but every model maps their
+     * registers, so the KeyLargo MPIC that mac99 uses gets here with no
+     * QEMUTimer.  Keep the register state the caller wrote and do nothing.
+     */
+    if (!tmr->qemu_timer) {
+        tmr->qemu_timer_active = false;
+        return;
+    }
+
     /*
      * A count of zero causes a timer to be set to expire immediately.  This
      * effectively stops the simulation since the timer is constantly expiring
