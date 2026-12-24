@@ -431,7 +431,9 @@ static void compare(int n, float a[32][4], float b[32][4])
 {
     for (int i = 0; i < 128; i++) {
         float x = (&a[0][0])[i], y = (&b[0][0])[i];
-        if (memcmp(&x, &y, 4) && !(isnan(x) && isnan(y))) {
+        /* the sign of a zero from fminf or fmaxf is the compiler's */
+        if (memcmp(&x, &y, 4) && !(isnan(x) && isnan(y)) &&
+            !(x == 0 && y == 0)) {
             fprintf(stderr, "program %d, output %d.%c: interpreter %g, "
                     "reference %g\n", n, i / 4, "xyzw"[i % 4], x, y);
             abort();
