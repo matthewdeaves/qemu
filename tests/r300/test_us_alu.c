@@ -62,10 +62,14 @@ static float ref_sat(float v)
 static float ref_presub(unsigned op, float s0, float s1)
 {
     switch (op) {
-    case 0:  return 1.0f - 2.0f * s0;
-    case 1:  return s1 - s0;
-    case 2:  return s1 + s0;
-    default: return 1.0f - s0;
+    case 0:
+        return 1.0f - 2.0f * s0;
+    case 1:
+        return s1 - s0;
+    case 2:
+        return s1 + s0;
+    default:
+        return 1.0f - s0;
     }
 }
 
@@ -136,32 +140,74 @@ static void ref_alu(Regs *r, const uint32_t w[4])
 
     float ar, rr[3];
     switch (aop) {
-    case 0:  ar = aA * aB + aC; break;
-    case 1:  ar = dp; break;
-    case 2:  ar = fminf(aA, aB); break;
-    case 3:  ar = fmaxf(aA, aB); break;
-    case 5:  ar = aC > 0.5f ? aA : aB; break;
-    case 6:  ar = aC >= 0.0f ? aA : aB; break;
-    case 7:  ar = aA - floorf(aA); break;
-    case 8:  ar = exp2f(aA); break;
-    case 9:  ar = log2f(aA); break;
-    case 10: ar = 1.0f / aA; break;
-    case 11: ar = 1.0f / sqrtf(aA); break;
-    default: ar = 0.0f; break;
+    case 0:
+        ar = aA * aB + aC;
+        break;
+    case 1:
+        ar = dp;
+        break;
+    case 2:
+        ar = fminf(aA, aB);
+        break;
+    case 3:
+        ar = fmaxf(aA, aB);
+        break;
+    case 5:
+        ar = aC > 0.5f ? aA : aB;
+        break;
+    case 6:
+        ar = aC >= 0.0f ? aA : aB;
+        break;
+    case 7:
+        ar = aA - floorf(aA);
+        break;
+    case 8:
+        ar = exp2f(aA);
+        break;
+    case 9:
+        ar = log2f(aA);
+        break;
+    case 10:
+        ar = 1.0f / aA;
+        break;
+    case 11:
+        ar = 1.0f / sqrtf(aA);
+        break;
+    default:
+        ar = 0.0f;
+        break;
     }
     for (int i = 0; i < 3; i++) {
         switch (rop) {
-        case 0:  rr[i] = A[i] * B[i] + C[i]; break;
+        case 0:
+            rr[i] = A[i] * B[i] + C[i];
+            break;
         case 1:
         case 2:
-        case 3:  rr[i] = dp; break;
-        case 4:  rr[i] = fminf(A[i], B[i]); break;
-        case 5:  rr[i] = fmaxf(A[i], B[i]); break;
-        case 7:  rr[i] = C[i] > 0.5f ? A[i] : B[i]; break;
-        case 8:  rr[i] = C[i] >= 0.0f ? A[i] : B[i]; break;
-        case 9:  rr[i] = A[i] - floorf(A[i]); break;
-        case 10: rr[i] = ar; break;
-        default: rr[i] = 0.0f; break;
+        case 3:
+            rr[i] = dp;
+            break;
+        case 4:
+            rr[i] = fminf(A[i], B[i]);
+            break;
+        case 5:
+            rr[i] = fmaxf(A[i], B[i]);
+            break;
+        case 7:
+            rr[i] = C[i] > 0.5f ? A[i] : B[i];
+            break;
+        case 8:
+            rr[i] = C[i] >= 0.0f ? A[i] : B[i];
+            break;
+        case 9:
+            rr[i] = A[i] - floorf(A[i]);
+            break;
+        case 10:
+            rr[i] = ar;
+            break;
+        default:
+            rr[i] = 0.0f;
+            break;
         }
     }
     for (int i = 0; i < 3; i++) {
@@ -293,14 +339,30 @@ static V binary(V a, V b, int op)
     for (int i = 0; i < r.n; i++) {
         float x = a.x[a.n == 1 ? 0 : i], y = b.x[b.n == 1 ? 0 : i];
         switch (op) {
-        case '+': r.x[i] = x + y; break;
-        case '-': r.x[i] = x - y; break;
-        case '*': r.x[i] = x * y; break;
-        case '/': r.x[i] = x / y; break;
-        case '>': r.x[i] = x > y; break;
-        case 'G': r.x[i] = x >= y; break;
-        case 'm': r.x[i] = fminf(x, y); break;
-        default:  r.x[i] = fmaxf(x, y); break;
+        case '+':
+            r.x[i] = x + y;
+            break;
+        case '-':
+            r.x[i] = x - y;
+            break;
+        case '*':
+            r.x[i] = x * y;
+            break;
+        case '/':
+            r.x[i] = x / y;
+            break;
+        case '>':
+            r.x[i] = x > y;
+            break;
+        case 'G':
+            r.x[i] = x >= y;
+            break;
+        case 'm':
+            r.x[i] = fminf(x, y);
+            break;
+        default:
+            r.x[i] = fmaxf(x, y);
+            break;
         }
     }
     return r;

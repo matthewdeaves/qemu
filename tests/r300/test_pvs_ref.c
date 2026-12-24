@@ -121,30 +121,66 @@ static void ref_math(Ref *r, unsigned op, float a, float b, float c,
         o[2] = log2f(fabsf(a));
         o[3] = 1.0f;
         return;
-    case 3:  x = expf(a); break;
+    case 3:
+        x = expf(a);
+        break;
     case 4:
         o[0] = o[3] = 1.0f;
         o[1] = fmaxf(b, 0.0f);
         o[2] = b > 0.0f ? ref_pow(fmaxf(a, 0.0f),
                                   fminf(fmaxf(c, -128.0f), 128.0f)) : 0.0f;
         return;
-    case 5:  x = ref_pow(a, c); break;
-    case 6:  x = a == 0.0f ? FLT_MAX : 1.0f / a; break;
-    case 7:  x = a == 0.0f ? 0.0f : 1.0f / a; break;
-    case 8:  x = a == 0.0f ? FLT_MAX : 1.0f / sqrtf(fabsf(a)); break;
-    case 9:  x = a == 0.0f ? 0.0f : 1.0f / sqrtf(fabsf(a)); break;
-    case 10: x = a * b; break;
-    case 11: x = exp2f(a); break;
-    case 12: x = a == 0.0f ? -FLT_MAX : log2f(fabsf(a)); break;
-    case 13: x = a < b ? 0.0f : ref_pow(a, c); break;
-    case 14: x = a < b ? 0.0f : a > 1.0f ? 1.0f : ref_pow(a, c); break;
-    case 15: x = a <= 0.0f ? 0.0f : a > 1.0f ? 1.0f : ref_pow(a, c); break;
-    case 16: x = sinf(fminf(fmaxf(a, (float)-M_PI), (float)M_PI)); break;
-    case 17: x = cosf(fminf(fmaxf(a, (float)-M_PI), (float)M_PI)); break;
-    case 18: x = log2f(fabsf(a)); break;
-    case 19: x = 1.0f / a; break;
-    case 20: x = 1.0f / sqrtf(fabsf(a)); break;
-    default: r->flags |= R300_PVS_UNSUP_OPCODE; break;
+    case 5:
+        x = ref_pow(a, c);
+        break;
+    case 6:
+        x = a == 0.0f ? FLT_MAX : 1.0f / a;
+        break;
+    case 7:
+        x = a == 0.0f ? 0.0f : 1.0f / a;
+        break;
+    case 8:
+        x = a == 0.0f ? FLT_MAX : 1.0f / sqrtf(fabsf(a));
+        break;
+    case 9:
+        x = a == 0.0f ? 0.0f : 1.0f / sqrtf(fabsf(a));
+        break;
+    case 10:
+        x = a * b;
+        break;
+    case 11:
+        x = exp2f(a);
+        break;
+    case 12:
+        x = a == 0.0f ? -FLT_MAX : log2f(fabsf(a));
+        break;
+    case 13:
+        x = a < b ? 0.0f : ref_pow(a, c);
+        break;
+    case 14:
+        x = a < b ? 0.0f : a > 1.0f ? 1.0f : ref_pow(a, c);
+        break;
+    case 15:
+        x = a <= 0.0f ? 0.0f : a > 1.0f ? 1.0f : ref_pow(a, c);
+        break;
+    case 16:
+        x = sinf(fminf(fmaxf(a, (float)-M_PI), (float)M_PI));
+        break;
+    case 17:
+        x = cosf(fminf(fmaxf(a, (float)-M_PI), (float)M_PI));
+        break;
+    case 18:
+        x = log2f(fabsf(a));
+        break;
+    case 19:
+        x = 1.0f / a;
+        break;
+    case 20:
+        x = 1.0f / sqrtf(fabsf(a));
+        break;
+    default:
+        r->flags |= R300_PVS_UNSUP_OPCODE;
+        break;
     }
     o[0] = o[1] = o[2] = o[3] = x;
 }
@@ -152,24 +188,42 @@ static void ref_math(Ref *r, unsigned op, float a, float b, float c,
 static float ref_lane(Ref *r, unsigned op, float a, float b, float c)
 {
     switch (op) {
-    case 0:  return 0.0f;
-    case 2:  return a * b;
-    case 3:  return a + b;
-    case 4:  return a * b + c;
-    case 6:  return a - floorf(a);
-    case 7:  return fmaxf(a, b);
-    case 8:  return fminf(a, b);
-    case 9:  return a >= b;
-    case 10: return a < b;
-    case 11: return 2.0f * (a * b) + c;
-    case 13: return floorf(a);
-    case 14: return floorf(a + 0.5f);
-    case 23: return a == 0.0f ? b : c;
-    case 24: return a > 0.0f ? b : c;
-    case 25: return a >= 0.0f ? b : c;
-    case 26: return a > b;
-    case 27: return a == b;
-    case 28: return a != b;
+    case 0:
+        return 0.0f;
+    case 2:
+        return a * b;
+    case 3:
+        return a + b;
+    case 4:
+        return a * b + c;
+    case 6:
+        return a - floorf(a);
+    case 7:
+        return fmaxf(a, b);
+    case 8:
+        return fminf(a, b);
+    case 9:
+        return a >= b;
+    case 10:
+        return a < b;
+    case 11:
+        return 2.0f * (a * b) + c;
+    case 13:
+        return floorf(a);
+    case 14:
+        return floorf(a + 0.5f);
+    case 23:
+        return a == 0.0f ? b : c;
+    case 24:
+        return a > 0.0f ? b : c;
+    case 25:
+        return a >= 0.0f ? b : c;
+    case 26:
+        return a > b;
+    case 27:
+        return a == b;
+    case 28:
+        return a != b;
     default:
         r->flags |= R300_PVS_UNSUP_OPCODE;
         return 0.0f;
@@ -399,15 +453,16 @@ static uint32_t source_word(void)
 
 static void instruction(uint32_t *words)
 {
+    static const unsigned types[] = { 0, 1, 2, 2, 2, 3, 4 };
+    static const unsigned vector_ops[] = {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+        23, 24, 25, 26, 27, 28,
+    };
     bool math = !upto(3);
-    unsigned type = upto(8) ? (unsigned[]){ 0, 1, 2, 2, 2, 3, 4 }[upto(7)]
-                            : upto(16);
+    unsigned type = upto(8) ? types[upto(7)] : upto(16);
     unsigned mode = upto(4) ? 0 : upto(4);
     uint32_t w = math ? upto(upto(40) ? 21 : 64) :
-                 upto(40) ? (unsigned[]){ 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
-                                          11, 12, 13, 14, 23, 24, 25, 26, 27,
-                                          28 }[upto(21)]
-                          : upto(64);
+                 upto(40) ? vector_ops[upto(21)] : upto(64);
 
     w |= (uint32_t)math << 6;
     w |= upto(8) ? 0 : 1u << 7;                         /* macro */
