@@ -38,6 +38,7 @@
 #include "qemu/timer.h"
 #include "qemu/datadir.h"
 #include "hw/pci/pci_device.h"
+#include "hw/pci-host/uninorth.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
@@ -54,10 +55,6 @@
 
 /* Set by the Metal renderer; stays NULL on hosts without it. */
 FrameTracker *g_frame_tracker;
-
-/* UniNorth AGP bridge GART base — defined in hw/pci-host/uninorth.c */
-hwaddr uninorth_get_agp_gart_base(void);
-uint32_t uninorth_get_agp_gart_gen(void);
 
 /* ========================================================================
  * Blit path instrumentation — tracks which engine fires and when
@@ -2378,11 +2375,6 @@ static bool r300_read_raw(void *opaque, uint32_t gpu_addr, void *dst,
     }
     return true;
 }
-
-static bool ppc_mac_gpu_gart_translate(PPCMacGPUState *s, uint32_t gpu_addr,
-                                        hwaddr *phys_addr);
-static bool ppc_mac_gpu_agp_translate(PPCMacGPUState *s, uint32_t gpu_addr,
-                                      hwaddr *phys_addr);
 
 /* A dword the card writes back to guest GPU memory (VRAM or AGP/GART),
  * bytes as given (lowest address first). */
@@ -7398,8 +7390,8 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
     if (texlog) {
         /* Debug: log each texture unit whose parameters or leading texels
          * changed since it was last seen at that offset. */
-        static struct { uint32_t off, key, crc; } tl[256];
-        static int ntl;
+        static struct { uint32_t off, key, crc; } texseen[256];
+        static int ntexseen;
         static uint64_t ndraw;
         ndraw++;
         uint8_t *vr = memory_region_get_ram_ptr(&s->vram);
@@ -7411,22 +7403,22 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
             uint32_t key = u->format | u->width << 5 | u->height << 18 |
                            (u->host_data ? 1u << 31 : 0);
             uint32_t crc = 0;
-            const uint8_t *src = u->host_data ? u->host_data : vr + u->offset;
+            const uint8_t *texels = u->host_data ? u->host_data : vr + u->offset;
             uint64_t len = MIN((uint64_t)u->pitch * u->height, 65536);
             if (u->host_data || u->offset + len <= s->vram_size) {
                 for (uint64_t i = 0; i < len; i += 4) {
-                    crc = (crc ^ ldl_he_p(src + i)) * 16777619u;
+                    crc = (crc ^ ldl_he_p(texels + i)) * 16777619u;
                 }
             }
             int j;
-            for (j = 0; j < ntl && tl[j].off != u->offset; j++) {
+            for (j = 0; j < ntexseen && texseen[j].off != u->offset; j++) {
             }
-            if (j == ntl || tl[j].key != key || tl[j].crc != crc) {
-                if (j == ntl && ntl < 256) {
-                    ntl++;
+            if (j == ntexseen || texseen[j].key != key || texseen[j].crc != crc) {
+                if (j == ntexseen && ntexseen < 256) {
+                    ntexseen++;
                 }
                 if (j < 256) {
-                    tl[j].off = u->offset; tl[j].key = key; tl[j].crc = crc;
+                    texseen[j].off = u->offset; texseen[j].key = key; texseen[j].crc = crc;
                 }
                 static int ndump;
                 if (TRACE_ON("PPCGPU_TEXDUMP") && ndump < 600 &&
@@ -7441,7 +7433,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                              u->host_data ? R3D(0x1C5C + t * 0x18) : u->offset,
                              u->format, u->width, u->height, u->pitch,
                              pkt.txcblend[0], pkt.txablend[0]);
-                    g_file_set_contents(fn, (const char *)src,
+                    g_file_set_contents(fn, (const char *)texels,
                                         (gssize)u->pitch * u->height, NULL);
                 }
                 qemu_log("r200 tex d=%llu u%d off=%08x fmt=%u %ux%u p=%u "
@@ -7450,7 +7442,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                          u->width, u->height, u->pitch, u->filter,
                          u->host_data != NULL, crc,
                          (u->host_data || u->offset + 4 <= s->vram_size)
-                         ? ldl_be_p(src) : 0, pkt.txcblend[0]);
+                         ? ldl_be_p(texels) : 0, pkt.txcblend[0]);
             }
         }
     }
@@ -9043,8 +9035,8 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                             (unsigned long long)s->r3->draws, gmc, po,
                             dst_offset, dst_pitch, dst_x, dst_y,
                             blit_w, blit_h, body_dw - 4);
-                    for (unsigned i = 4; i < body_dw && i < 12; i++) {
-                        fprintf(lf, "%08x,", d[i]);
+                    for (unsigned w = 4; w < body_dw && w < 12; w++) {
+                        fprintf(lf, "%08x,", d[w]);
                     }
                     fprintf(lf, "\n");
                 }
