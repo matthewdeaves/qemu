@@ -12601,6 +12601,25 @@ static void ppc_mac_gpu_reset(DeviceState *dev)
     s->metal_rt_count = 0;
     s->vb_count = 0;
 
+    if (s->r300) {
+        /* The 9700's own state, as realize leaves it. */
+        r300_state_reset(s->r3);
+        memset(&s->r3_arrays, 0, sizeof(s->r3_arrays));
+        memset(s->r300_surf, 0, sizeof(s->r300_surf));
+        memset(s->r300_shadow, 0, sizeof(s->r300_shadow));
+        s->r300_aic_pt_base = 0;
+        s->r300_src_swap = 2;
+        s->r3_zpass_active = false;
+        s->r3_indx_vf = 0;
+        memset(s->r3_indx_buf, 0, sizeof(s->r3_indx_buf));
+        s->r3_indx_buf_pending = false;
+        s->r3_zb_offset = s->r3_zb_height = s->r3_zb_ns = 0;
+        s->r3_cb_aa_off = s->r3_cb_aa_ns = 0;
+        s->r3_zconv = s->r3_zconv_rows_ns = false;
+        s->r3_zconv_off = s->r3_zconv_pitch = 0;
+        s->r3_zconv_rows = s->r3_zconv_ns = 0;
+    }
+
     timer_del(&s->vblank_timer);
 }
 
@@ -13235,6 +13254,12 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
             return -1;
         }
     }
+    /* The vertical blank timer is not in the stream; the enable bit is. */
+    if (s->regs.gen_int_cntl & R200_CRTC_VBLANK_INT) {
+        timer_mod(&s->vblank_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                  NANOSECONDS_PER_SECOND / 60);
+    }
+
     return 0;
 }
 
@@ -13263,6 +13288,74 @@ static const VMStateDescription vmstate_ppc_mac_gpu_ring_stage = {
         VMSTATE_UINT32(ring_stage_len, PPCMacGPUState),
         VMSTATE_BUFFER_UNSAFE(ring_stage_dw, PPCMacGPUState, 1,
                               sizeof(((PPCMacGPUState *)0)->ring_stage_dw)),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_r300_state = {
+    .name = "ppc-mac-gpu/r300-3d",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, R300State, R300_REG_COUNT),
+        VMSTATE_UINT32_ARRAY(pvs_mem, R300State, R300_PVS_MEM_VECS * 4),
+        VMSTATE_UINT32(pvs_upload_dw, R300State),
+        VMSTATE_UINT64(pvs_gen, R300State),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static bool ppc_mac_gpu_r300_needed(void *opaque)
+{
+    PPCMacGPUState *s = opaque;
+
+    return s->r300;
+}
+
+static int ppc_mac_gpu_r300_post_load(void *opaque, int version_id)
+{
+    PPCMacGPUState *s = opaque;
+
+    /* These size copies into video memory; see r300_zconv(). */
+    if (s->r3_arrays.count > R300_MAX_ARRAYS ||
+        s->r3_zb_height > 16384 || s->r3_zb_ns > 8 ||
+        s->r3_zconv_pitch > 16384 || s->r3_zconv_rows > 16384 ||
+        s->r3_zconv_ns > 8) {
+        error_report("ppc-mac-gpu: corrupt snapshot: 3D state out of range");
+        return -1;
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_ppc_mac_gpu_r300 = {
+    .name = "ppc-mac-gpu/r300",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ppc_mac_gpu_r300_needed,
+    .post_load = ppc_mac_gpu_r300_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT_POINTER(r3, PPCMacGPUState, vmstate_r300_state,
+                               R300State),
+        VMSTATE_BUFFER_UNSAFE(r3_arrays, PPCMacGPUState, 1,
+                              sizeof(R300Arrays)),
+        VMSTATE_UINT32_ARRAY(r300_surf, PPCMacGPUState, 32),
+        VMSTATE_UINT32(r300_aic_pt_base, PPCMacGPUState),
+        VMSTATE_UINT32(r300_src_swap, PPCMacGPUState),
+        VMSTATE_BOOL(r3_zpass_active, PPCMacGPUState),
+        VMSTATE_UINT32(r3_indx_vf, PPCMacGPUState),
+        VMSTATE_UINT32_ARRAY(r3_indx_buf, PPCMacGPUState, 3),
+        VMSTATE_BOOL(r3_indx_buf_pending, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zb_offset, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zb_height, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zb_ns, PPCMacGPUState),
+        VMSTATE_UINT32(r3_cb_aa_off, PPCMacGPUState),
+        VMSTATE_UINT32(r3_cb_aa_ns, PPCMacGPUState),
+        VMSTATE_BOOL(r3_zconv, PPCMacGPUState),
+        VMSTATE_BOOL(r3_zconv_rows_ns, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zconv_off, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zconv_pitch, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zconv_rows, PPCMacGPUState),
+        VMSTATE_UINT32(r3_zconv_ns, PPCMacGPUState),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -13325,6 +13418,7 @@ static const VMStateDescription vmstate_ppc_mac_gpu = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_ppc_mac_gpu_ring_stage,
+        &vmstate_ppc_mac_gpu_r300,
         NULL
     }
 };

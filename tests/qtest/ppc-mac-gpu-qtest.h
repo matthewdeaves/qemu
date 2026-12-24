@@ -45,10 +45,9 @@ static inline uint32_t reg_read(QTestState *qts, uint32_t reg)
     return le_readl(qts, MMIO_BASE + reg);
 }
 
-static inline QTestState *start(void)
+/* Map the card's video memory and registers; it is not mapped after reset. */
+static inline void map_card(QTestState *qts)
 {
-    QTestState *qts = qtest_init("-M mac99 -vga none "
-                                 "-device ppc-mac-gpu,vgamem_mb=8");
     int devfn;
 
     for (devfn = 0; devfn < 256; devfn += 8) {
@@ -57,10 +56,19 @@ static inline QTestState *start(void)
             cfg_write(qts, devfn, 0x10, VRAM_BASE);     /* BAR 0 */
             cfg_write(qts, devfn, 0x18, MMIO_BASE);     /* BAR 2 */
             cfg_write(qts, devfn, 0x04, 0x6);
-            return qts;
+            return;
         }
     }
     g_assert_not_reached();
+}
+
+static inline QTestState *start(void)
+{
+    QTestState *qts = qtest_init("-M mac99 -vga none "
+                                 "-device ppc-mac-gpu,vgamem_mb=8");
+
+    map_card(qts);
+    return qts;
 }
 
 #endif

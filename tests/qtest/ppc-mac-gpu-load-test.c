@@ -8,7 +8,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
-#include "qobject/qdict.h"
+#include "mac-state-qtest.h"
 #include "ppc-mac-gpu-qtest.h"
 
 #define HWC_BASE            0xff00
@@ -20,25 +20,10 @@
 static void save_state(const char *path, uint8_t **data, gsize *len)
 {
     QTestState *qts = start();
-    g_autofree char *uri = g_strdup_printf("file:%s", path);
     g_autoptr(GError) err = NULL;
 
     reg_write(qts, HWC_SIZE_REG, 41 << 16 | 37);
-    qtest_qmp_assert_success(qts, "{ 'execute': 'migrate',"
-                             "  'arguments': { 'uri': %s } }", uri);
-    for (;;) {
-        QDict *rsp = qtest_qmp_assert_success_ref(
-            qts, "{ 'execute': 'query-migrate' }");
-        const char *status = qdict_get_try_str(rsp, "status");
-        bool done = status && !strcmp(status, "completed");
-
-        g_assert(!status || strcmp(status, "failed"));
-        qobject_unref(rsp);
-        if (done) {
-            break;
-        }
-        g_usleep(10000);
-    }
+    save_machine(qts, path);
     qtest_quit(qts);
     g_file_get_contents(path, (char **)data, len, &err);
     g_assert_no_error(err);
@@ -47,32 +32,15 @@ static void save_state(const char *path, uint8_t **data, gsize *len)
 /* Offer the stream to a new machine; true if it was accepted. */
 static bool load_state(const char *path, const uint8_t *data, gsize len)
 {
-    g_autofree char *uri = g_strdup_printf("file:%s", path);
     QTestState *qts;
-    bool accepted;
 
     g_assert(g_file_set_contents(path, (const char *)data, len, NULL));
-    qts = qtest_init(CARD_ARGS "-incoming defer");
-    qtest_qmp_assert_success(qts, "{ 'execute': 'migrate-incoming',"
-                             "  'arguments': { 'uri': %s,"
-                             "                 'exit-on-error': false } }",
-                             uri);
-    for (;;) {
-        QDict *rsp = qtest_qmp_assert_success_ref(
-            qts, "{ 'execute': 'query-migrate' }");
-        const char *status = qdict_get_try_str(rsp, "status");
-        bool done = status && (!strcmp(status, "completed") ||
-                               !strcmp(status, "failed"));
-
-        accepted = done && !strcmp(status, "completed");
-        qobject_unref(rsp);
-        if (done) {
-            break;
-        }
-        g_usleep(10000);
+    qts = load_machine(CARD_ARGS, path);
+    if (!qts) {
+        return false;
     }
     qtest_quit(qts);
-    return accepted;
+    return true;
 }
 
 static uint8_t *find(uint8_t *data, gsize len, const void *what, size_t n)
@@ -87,13 +55,10 @@ static uint8_t *find(uint8_t *data, gsize len, const void *what, size_t n)
 
 static void check_snapshot(void (*damage)(uint8_t *data, gsize len))
 {
-    g_autofree char *path = NULL;
+    g_autofree char *path = temp_file();
     g_autofree uint8_t *data = NULL;
     gsize len;
-    int fd = g_file_open_tmp("gpu-state-XXXXXX", &path, NULL);
 
-    g_assert_cmpint(fd, >=, 0);
-    close(fd);
     save_state(path, &data, &len);
     g_assert_true(load_state(path, data, len));
     damage(data, len);
