@@ -12604,7 +12604,7 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
                               (size_t)rom_len, path);
                 g_free(rom_data);
             } else {
-                gpu_debug_log("BIOS ROM load failed: %s", path);
+                warn_report("ati-radeon-9700: cannot read biosrom '%s'", path);
             }
             g_free(resolved);
         } else if (dev->romfile && dev->romfile[0]) {
@@ -12622,7 +12622,7 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
                               (size_t)rom_len, path);
                 g_free(rom_data);
             } else {
-                gpu_debug_log("ROM load failed: %s", path);
+                warn_report("ati-radeon-9700: cannot read romfile '%s'", path);
             }
             g_free(rom_path);
         }
@@ -12825,6 +12825,25 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
             s->renderer = ppc_mac_gpu_renderer_sw();
             s->renderer_opaque = s->renderer->init(vram_ptr, s->vram_size);
             qemu_log("ppc-mac-gpu: using software renderer (3D textured quad)\n");
+            if (s->r300) {
+                warn_report("ati-radeon-9700: no Metal on this host, so no 3D: "
+                            "Mac OS X stops at the grey start-up screen with "
+                            "this card (see README.radeon-9700.md)");
+            }
+        }
+    }
+
+    if (s->r300) {
+        /* Apple's AGP driver refuses a bridge without the capability. */
+        PCIBus *bus = pci_get_bus(dev);
+        PCIDevice *bridge = pci_find_device(bus, pci_bus_num(bus),
+                                            PCI_DEVFN(11, 0));
+
+        if (bridge && object_dynamic_cast(OBJECT(bridge), "uni-north-pci") &&
+            !pci_find_capability(bridge, PCI_CAP_ID_AGP)) {
+            warn_report("ati-radeon-9700: the host bridge offers no AGP, so "
+                        "Mac OS X gets no 3D; add "
+                        "-global uni-north-pci.agp-capable=on");
         }
     }
 
