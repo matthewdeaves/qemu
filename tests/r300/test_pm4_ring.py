@@ -39,7 +39,7 @@ source = (ROOT / 'hw/display/ppc_mac_gpu.c').read_text()
 start = source.index('static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)')
 end = source.index('/*\n * Dispatches one already-validated', start)
 code = source[start:end]
-assert 'return ((hdr >> 16) & 0x3FFF) + 2;' in code, \
+assert 'return r300_pm4_packet_dw(hdr);' in code, \
     'ppc_mac_gpu_pm4_packet_dw moved or changed shape -- update the slice'
 assert 'if (packet_dw > size_dw - i) {' in code and 'break;' in code, \
     'ppc_mac_gpu_process_pm4 no longer breaks on an incomplete packet -- ' \
@@ -50,6 +50,7 @@ assert 'i = ppc_mac_gpu_pm4_dispatch(' in code, \
     'function -- update this test to match the new structure'
 
 stub = r'''
+#include "r300_pm4.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdarg.h>
@@ -238,6 +239,7 @@ with tempfile.TemporaryDirectory(prefix='pm4-ring-',
     binary = Path(tmp) / 'test'
     c.write_text(stub + code + checks)
     subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
+        '-I', str(ROOT / 'hw/display/r300'),
         '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
         '-Wno-unused-parameter',
         str(c), '-o', str(binary),

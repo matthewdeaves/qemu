@@ -17,6 +17,7 @@ ib = source[start:source.index(
     "/*\n * Process commands from the CP ring buffer.", start)]
 
 stub = r'''
+#include "r300_pm4.h"
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -142,6 +143,7 @@ with tempfile.TemporaryDirectory(prefix="pm4-ib-") as tmp:
     c, binary = Path(tmp) / "test.c", Path(tmp) / "test"
     c.write_text(stub + walker + dispatch + ib + checks)
     subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+        '-I', str(ROOT / 'hw/display/r300'),
         "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
         str(c), "-o", str(binary),
     ], check=True)

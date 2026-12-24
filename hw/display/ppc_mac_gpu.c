@@ -26,6 +26,7 @@
 #include "r300/r300_draw.h"
 #include "r300/r300_upload.h"
 #include "r300/r300_clear.h"
+#include "r300/r300_pm4.h"
 #include "radeon_writeback.h"
 #include <math.h>
 #include <sched.h>
@@ -7920,24 +7921,9 @@ static bool ppc_mac_gpu_pm_header(const uint32_t *d, uint32_t body_dw,
     return true;
 }
 
-/*
- * Total dwords (header + body) a PM4 packet occupies in the stream, purely
- * from its header -- shared by every caller that must know whether a
- * packet fits before touching it (qemu#1).
- *
- * Type 1 (legacy) is always 2 fixed body dwords -- bits [29:16] there are a
- * register index, not a count, unlike type 0/3.
- */
 static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)
 {
-    uint32_t type = (hdr >> 30) & 3;
-    if (type == 2) {
-        return 1;
-    }
-    if (type == 1) {
-        return 3;
-    }
-    return ((hdr >> 16) & 0x3FFF) + 2;
+    return r300_pm4_packet_dw(hdr);
 }
 
 /*
@@ -9857,7 +9843,7 @@ static void ppc_mac_gpu_pm4_fifo_push(PPCMacGPUState *s, uint32_t val)
              * Bit  [15]    = ONE_REG_WR (all writes to same register)
              * Bits [29:16] = count - 1
              */
-            uint32_t count = ((val >> 16) & 0x3FFF) + 1;
+            uint32_t count = r300_pm4_count(val);
             uint32_t reg_base = val & 0x7FFF;
             bool one_reg_wr = (val >> 15) & 1;
 
@@ -9879,7 +9865,7 @@ static void ppc_mac_gpu_pm4_fifo_push(PPCMacGPUState *s, uint32_t val)
             gpu_debug_log("PM4_NOP (batch complete)");
         } else if (type == 3) {
             /* Type 3: GPU engine command */
-            uint32_t count = ((val >> 16) & 0x3FFF) + 1;
+            uint32_t count = r300_pm4_count(val);
             s->pm4_pkt_count = count;
             s->pm4_pkt_reg = 0xFFFFFFFF; /* marker: not type 0 */
             s->pm4_pkt_opcode = (val >> 8) & 0xFF;
@@ -9893,12 +9879,8 @@ static void ppc_mac_gpu_pm4_fifo_push(PPCMacGPUState *s, uint32_t val)
         }
     } else {
         /* Data word for current packet */
-        if (s->pm4_fifo_idx < ARRAY_SIZE(s->pm4_fifo)) {
-            s->pm4_fifo[s->pm4_fifo_idx++] = val;
-        }
-        s->pm4_pkt_count--;
-
-        if (s->pm4_pkt_count == 0) {
+        if (r300_pm4_pio_data(s->pm4_fifo, ARRAY_SIZE(s->pm4_fifo),
+                              &s->pm4_fifo_idx, &s->pm4_pkt_count, val)) {
             const char *saved_submission = cp_submission;
             cp_submission = "pio";
             if (s->pm4_pkt_reg != 0xFFFFFFFF) {
@@ -9910,16 +9892,12 @@ static void ppc_mac_gpu_pm4_fifo_push(PPCMacGPUState *s, uint32_t val)
             } else {
                 /* Type 3 complete - build a PM4 packet and process it.
                  * Reconstruct the header so process_pm4 can parse it. */
-                uint32_t opcode = s->pm4_pkt_opcode;
-                uint32_t ndw = s->pm4_fifo_idx;
-                if (ndw > 0 && ndw <= 60) {
-                    uint32_t pm4_buf[64];
-                    /* Type 3 header: type=3, count=ndw-1, opcode */
-                    pm4_buf[0] = (3U << 30) |
-                                 ((ndw - 1) << 16) |
-                                 (opcode << 8);
-                    memcpy(&pm4_buf[1], s->pm4_fifo, ndw * 4);
-                    ppc_mac_gpu_process_pm4(s, pm4_buf, ndw + 1);
+                uint32_t pm4_buf[R300_PM4_PIO_BUF];
+                uint32_t n = r300_pm4_pio_type3(pm4_buf, s->pm4_fifo,
+                                                s->pm4_fifo_idx,
+                                                s->pm4_pkt_opcode);
+                if (n) {
+                    ppc_mac_gpu_process_pm4(s, pm4_buf, n);
                 }
             }
             cp_submission = saved_submission;

@@ -212,6 +212,7 @@ assert 'ppc_mac_gpu_process_ring_buffer(s, old_rptr, s->regs.cp_rb_wptr)' \
     'CP_ME_CNTL resume no longer drains [RPTR, WPTR) -- update the slice'
 
 stub = r'''
+#include "r300_pm4.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdarg.h>
@@ -516,6 +517,7 @@ with tempfile.TemporaryDirectory(prefix='pm4-ring-flow-',
     binary = Path(tmp) / 'test'
     c.write_text(stub + walker + ring + dispatch + checks)
     subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
+        '-I', str(ROOT / 'hw/display/r300'),
         '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
         '-Wno-unused-parameter',
         str(c), '-o', str(binary),
