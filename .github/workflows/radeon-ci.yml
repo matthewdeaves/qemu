@@ -9,7 +9,7 @@ name: radeon-9700 CI
 
 on:
   push:
-    branches: [radeon-9700]
+    branches: [radeon-9700, metal-test]
   pull_request:
     branches: [radeon-9700]
 
@@ -68,3 +68,18 @@ jobs:
         run: |
           brew install llvm lld </dev/null
           python3 tests/ppc-vmx/run.py --diff build/qemu-system-ppc
+
+      # A build that runs on a Mac without Homebrew, for tests on real Metal.
+      - name: Package
+        run: |
+          brew install dylibbundler </dev/null
+          sh scripts/radeon-package.sh "$PWD/radeon-qemu"
+          tar -czf radeon-qemu.tar.gz radeon-qemu
+          shasum -a 256 radeon-qemu.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: radeon-qemu-macos
+          path: radeon-qemu.tar.gz
+          retention-days: 14
+          if-no-files-found: error
