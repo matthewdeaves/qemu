@@ -148,7 +148,6 @@ struct NewWorldMacIOState {
     bool has_pmu;
     bool has_adb;
     OpenPICState pic;
-
     MACIOIDEState ide[2];
     MacIOGPIOState gpio;
 };
