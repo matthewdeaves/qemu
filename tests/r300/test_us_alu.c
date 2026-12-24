@@ -313,12 +313,11 @@ static V *variable(In *in, const char *name)
 
 static int number_in(In *in, int limit)
 {
-    char *end;
-    long n;
+    int n, used;
 
     need(in, "[");
-    n = strtol(in->p, &end, 10);
-    in->p = end;
+    assert(sscanf(in->p, "%d%n", &n, &used) == 1);
+    in->p += used;
     need(in, "]");
     assert(n >= 0 && n < limit);
     return n;
@@ -437,9 +436,9 @@ static V primary(In *in)
         v = expr(in);
         need(in, ")");
     } else if (isdigit((unsigned char)*in->p)) {
-        char *end;
-        v.x[0] = strtof(in->p, &end);
-        in->p = end;
+        int used;
+        assert(sscanf(in->p, "%f%n", &v.x[0], &used) == 1);
+        in->p += used;
     } else {
         word(in, name, sizeof(name));
         if (eat(in, "(")) {
