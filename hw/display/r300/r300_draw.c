@@ -352,6 +352,9 @@ static void output_layout(const R300State *st, Layout *l)
     }
     for (int t = 0; t < 8; t++) {
         unsigned n = (f1 >> (3 * t)) & 7;
+        if (n > 4) {
+            n = 4;              /* 5 to 7 are reserved: a vector has 4 */
+        }
         l->tex_n[t] = n;
         if (n) {
             l->tex_slot[t] = slot++;
