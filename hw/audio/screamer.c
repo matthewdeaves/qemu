@@ -36,6 +36,7 @@
 #include "qemu/cutils.h"
 #include "qemu/log.h"
 #include "qemu/typedefs.h"
+#include "screamer_ring.h"
 
 /* debug screamer */
 //#define DEBUG_SCREAMER
@@ -118,6 +119,13 @@ static void sdbg_tick(ScreamerState *s)
     }
 }
 
+static void screamer_dma_read(void *opaque, uint64_t addr, void *dst,
+                              size_t len)
+{
+    dma_memory_read(&address_space_memory, addr, dst, len,
+                    MEMTXATTRS_UNSPECIFIED);
+}
+
 /* Move up to max frames of the current TX descriptor into the ring. */
 static int pmac_screamer_tx_transfer(ScreamerState *s, int max)
 {
@@ -137,17 +145,9 @@ static int pmac_screamer_tx_transfer(ScreamerState *s, int max)
         return 1;
     }
 
-    samples = MIN(io->len >> s->shift, s->samples - (s->wpos - s->rpos));
-    samples = MIN(samples, max);
-    for (int done = 0; done < samples;) {
-        int at = (s->wpos + done) % s->samples;
-        int n = MIN(samples - done, s->samples - at);
-        dma_memory_read(&address_space_memory, io->addr + (done << s->shift),
-                        &s->mixbuf[at << s->shift], n << s->shift,
-                        MEMTXATTRS_UNSPECIFIED);
-        done += n;
-    }
-
+    samples = screamer_ring_fill(s->mixbuf, s->samples, s->shift,
+                                 s->wpos, s->rpos, io->addr, io->len, max,
+                                 screamer_dma_read, NULL);
     SCREAMER_DPRINTF("DMA actually transferred 0x%x, wpos is %d\n", samples << s->shift, s->wpos);
     s->regs[FRAME_CNT_REG] += samples;   /* frames "played": DMA-paced time */
     sdbg.pulled += samples;

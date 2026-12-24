@@ -49,7 +49,9 @@ source = (ROOT / 'hw/audio/screamer.c').read_text()
 
 sdbg_start = source.index('static struct {\n    int64_t last;')
 tx_start = source.index(
-    'static int pmac_screamer_tx_transfer(ScreamerState *s, int max)')
+    'static void screamer_dma_read(void *opaque, uint64_t addr, void *dst,')
+assert 'static int pmac_screamer_tx_transfer(ScreamerState *s, int max)' \
+    in source[tx_start:], 'screamer_dma_read moved -- update slice'
 tx_end = source.index('static void pmac_screamer_tx(DBDMA_io *io)', tx_start)
 # Broadened past the original sdbg-struct-only slice to include sdbg_tick's
 # body too: screamerspk_callback (pulled in below) calls it.
@@ -79,6 +81,7 @@ assert ('s->primed = false' in callback_code
     'screamerspk_callback priming logic changed -- update slice'
 
 stub = r'''
+#include "screamer_ring.h"
 #include <assert.h>
 #include <inttypes.h>
 #include <stdbool.h>
@@ -432,6 +435,7 @@ with tempfile.TemporaryDirectory(prefix='screamer-novoice-',
     binary = Path(tmp) / 'test'
     c.write_text(stub + ring_code + callback_code + settings_code + checks)
     subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
+        '-I', str(ROOT / 'hw/audio'),
         '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
         '-Wno-unused-parameter', '-Wno-unused-function', '-Wno-sign-compare',
         str(c), '-o', str(binary),
