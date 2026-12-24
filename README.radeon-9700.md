@@ -1,67 +1,223 @@
 # The radeon-9700 branch
 
-QEMU plus an **ATI Radeon 9700 PRO** for the `mac99` machine: Mac OS X's own ATI
-drivers run it unmodified, giving OpenGL, Quartz Extreme and Core Image, with the
-card's 3D engine translated to Metal on the host. It also carries the PowerMac
-**Screamer** sound chip and a few Cocoa and PowerPC fixes.
+QEMU v11.2.0 with an **ATI Radeon 9700 PRO** for the Power Mac machines (`mac99`)
+and the PowerMac **Screamer** sound chip. Mac OS X's own ATI drivers run the card
+unmodified; its 3D engine is translated to Metal on the host.
 
-It is a short series of commits on a QEMU release tag, rebased onto each new
-release; it is now on QEMU v11.2.0. [QemuMac](https://github.com/matthewdeaves/QemuMac) builds it
-(`./install-deps.sh`, the Radeon choice) and turns the card on with
-`DISPLAY_GPU="radeon9700"`.
-
-## What the commits add
-
-| Area | Files |
+| Host | What you get |
 |---|---|
-| The card: PCI, CP ring and PM4, GART, 2D, R300 3D | `hw/display/ppc_mac_gpu*.{c,h,m}`, `hw/display/r300/`, `include/hw/display/ppc_mac_gpu*.h` |
-| AGP capability and GART on the host bridge | `hw/pci-host/uninorth.c` |
-| Screamer sound | `hw/audio/screamer.c`, `hw/misc/macio/macio.c` |
-| Cocoa: window sized to the guest, no crash on guest shutdown | `ui/cocoa.m` |
-| PowerPC: host-FPU fast path, inline FPRF, inline lmw/stmw, inline lfs/stfs conversion | `target/ppc/` |
-| Offline tests for the 3D translation | `tests/r300/` |
+| macOS with Metal (developed on Apple Silicon) | Everything, 3D included |
+| Linux, or macOS without Metal | The card with no 3D. Mac OS 9 runs; **Mac OS X does not reach the desktop with the card** (use `-vga std` instead). Sound and the PowerPC changes work. |
 
-More performance work on the card: the texture cache now validates per-page
-against VRAM write generation (rehash only the pages a bound texture actually
-had written, not the whole chain), per-draw Metal lookups (pixel-format
-alignment, sampler states, texture cache scan) are cached instead of
-recomputed, a repeated vertex index is transformed once per draw instead of
-once per occurrence, and the vertex-program interpreter decodes each
-instruction once per draw instead of once per vertex (~2x on the
-interpreter). 2D blits from system RAM go a page at a time. Bring-up and
-rate logging are off by default; set `PPCGPU_DIAG`, `PPCGPU_RATE` or
-`R300_DRAWLOG` to get them back.
+| Guest | With the card, Metal | With the card, Linux | Standard VGA |
+|---|---|---|---|
+| Mac OS 9.2 | not tried | desktop | desktop |
+| Mac OS X 10.3.0 Panther | desktop, Chess | not tried | not tried |
+| Mac OS X 10.4.11 Tiger | desktop, Quartz Extreme, Core Image, OpenGL games | stops at the grey start-up screen | desktop |
 
-The device sources came from
-[linuxkid473/poweremu-qemu](https://github.com/linuxkid473/poweremu-qemu) (branch
-`r300`), itself built on [Spartan0285/PowerEmu](https://github.com/Spartan0285/PowerEmu),
-and Screamer from UTM's QEMU. Commit authors are kept.
+Leopard has not been tried. The `m68k` target (`q800`) has no change of its own;
+QEMU emulates no Macintosh SE.
 
-## Testing
+## Build
 
 ```bash
-tests/r300/run.sh          # macOS: vertex programs, MSL translation (compiled by Metal), formats, raster
+git clone -b radeon-9700 https://github.com/matthewdeaves/qemu.git
+cd qemu
+./configure --target-list=ppc-softmmu,m68k-softmmu
+make -j"$(nproc)"          # macOS: PATH=/usr/bin:$PATH make -j"$(sysctl -n hw.ncpu)"
 ```
 
-A real check is a Tiger guest with the card: System Profiler shows "ATI Radeon 9700
-Pro" with Quartz Extreme and Core Image *Supported*. QemuMac's
-`tests/ci/macos-radeon-build.sh` builds this branch, runs the tests above and boots
-the card.
+Linux needs the usual QEMU build packages (on Ubuntu: `build-essential git
+python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev
+libsdl2-dev`). On a Mac, keep Apple's tools first in `PATH`.
 
-### Panther guests
+[QemuMac](https://github.com/matthewdeaves/QemuMac) does all of this and the
+command line below: `./qemumac install --method radeon --location local`
+(macOS only).
 
-Mac OS X 10.3.0 can use its existing ATI driver with the Radeon 9700 device.
-The desktop and stock Chess application have been tested on Apple Silicon
-with the Metal backend, without installing replacement guest drivers.
+## Run by hand
 
-Panther also needs the boot firmware to describe the full PCI memory window.
-The OpenBIOS image used by QemuMac's Radeon configuration advertises only
-256 MB, while the emulated host bridge implements 1 GB. With a 128 MB Radeon,
-the card's register BAR falls outside that advertised range and Panther's
-driver cannot map it.
+The card needs three firmware files that are not in this repository:
+`openbios-ppc` (patched to know the card), `ppc-ndrvloader` and `qemu_vga.ndrv`.
+They are free software, with their sources and checksums, in
+[QemuMac's roms/radeon](https://github.com/matthewdeaves/QemuMac/tree/main/roms/radeon).
+Then, with `FW` naming that folder and `disk.qcow2` your own installed system
+(or add `-drive file=install.iso,format=raw,if=none,id=cd0,media=cdrom
+-device ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=0` to install one):
 
-Prepend this Forth to the existing Radeon `boot-command`, before its card
-properties and `init-program go`, to advertise `0x80000000`–`0xbfffffff`:
+```bash
+FW=$HOME/QemuMac/roms/radeon
+forth="\" /pci@f2000000/QEMU,VGA@e\" ['] find-device catch 0= if \
+h# 8000000 encode-int \" VRAM,totalsize\" property \
+\" ATY,R300\" encode-string \" model\" property \
+\" 113-A06500-124\" encode-string \" ATY,Rom#\" property \
+\" 109-A06501-00\" encode-string \" ATY,Card#\" property \
+\" 1.88\" encode-string \" ATY,Fcode\" property \
+device-end then init-program go"
+
+build/qemu-system-ppc -L "$FW" \
+  -M mac99,via=pmu -cpu 7400_v2.9 -m 1024 \
+  -vga none -g 1024x768x32 \
+  -device loader,addr=0x4000000,file="$FW/ppc-ndrvloader" \
+  -prom-env "boot-command=$forth" \
+  -global uni-north-pci.agp-capable=on \
+  -device ati-radeon-9700,addr=0e.0,vgamem_mb=128,romfile= \
+  -audiodev coreaudio,id=audio0 -global screamer.audiodev=audio0 \
+  -netdev user,id=net0 -device sungem,netdev=net0 \
+  -device pci-ohci,id=ohci -device usb-mouse,bus=ohci.0 -device usb-kbd,bus=ohci.0 \
+  -drive file=disk.qcow2,format=qcow2,if=none,id=hd0 \
+  -device ide-hd,bus=ide.0,unit=0,drive=hd0,bootindex=1
+```
+
+On Linux use `-audiodev pa,id=audio0` (or `alsa`, `sdl`). The card must come
+before other PCI devices and sit at `addr=0e.0`, where the Forth looks for it.
+To check in Tiger: System Profiler shows "ATI Radeon 9700 Pro" with Quartz
+Extreme and Core Image *Supported*.
+
+Without the card, on any host: replace the lines from `-vga none` to
+`ati-radeon-9700` with `-vga std -g 1024x768x32`, and leave out `-L`.
+
+### Properties
+
+| Property | Default | Meaning |
+|---|---|---|
+| `ati-radeon-9700,vgamem_mb=N` | 128 | Video memory: a power of two, 8 to 256 |
+| `ati-radeon-9700,host-aspect-modes=on` | off | Also offer modes shaped like a notched Mac screen |
+| `ati-radeon-9700,biosrom=FILE` | none | A card ROM image to place at the start of video memory |
+| `ati-radeon-9700,romfile=FILE` | none | PCI option ROM; give it empty (`romfile=`) as above |
+| `uni-north-pci.agp-capable=on` | off | The main bridge offers AGP. Without it Apple's driver gives no 3D. |
+| `screamer.audiodev=ID` | the default backend | Where the sound chip plays |
+
+## What changes for a machine without the card
+
+The branch also changes things every PowerPC guest sees:
+
+- **Every `mac99` and `g3beige` has the Screamer chip.** It uses the default audio
+  backend; with none (`-nodefaults`) QEMU warns and is silent.
+- **Every `mac99` has a 1 GB PCI memory window** on the Uni-North bridge, and
+  OpenPIC and bridge reset fixes.
+- **BATs and segment registers are cleared on CPU reset**, and a BAT change on the
+  hash MMU flushes the whole TLB.
+- **Faster PowerPC code**: fadd, fmul, fmadd and their kin on the host's FPU when
+  that gives the same result and the same FPSCR (FI is computed only when the
+  guest reads it), `lmw`/`stmw` inline, `lfs`/`stfs` conversion inline, FPRF
+  inline, and on Arm hosts AltiVec on NEON. `PPC_STRICT_FP=1` and
+  `PPC_VMX_HOST=0` switch the host paths off.
+- **Cocoa**: the window opens at the guest's size; shutting a guest down does not
+  crash.
+
+## Known problems
+
+| Problem | What to do |
+|---|---|
+| Mac OS X with the card and no Metal (every Linux host) stops at the grey start-up screen. Tiger's log goes quiet after a few thousand draws with the software renderer, which draws only textured quads; it was the same before the latest device fixes, and the cause is not known. | Use `-vga std` |
+| The command ring or an indirect buffer can be lost, after which a game freezes (seen with long 3D sessions). QEMU prints `IB lost diag` or `RING lost diag`. | Restart the guest; see [the notes](docs/radeon/notes.md) |
+| Guest screenshots of 3D content come out wrong | Take the picture on the host |
+| Aleph One on Tiger falls back to software rendering with GLSL | Turn its shaders off |
+| `savevm`/`loadvm` carries the card's registers and 3D state, not the host's textures and pipelines, and has been tested only by the qtests | Do not rely on it for a running 3D game |
+
+## Debugging
+
+Environment variables, all off by default. Those marked in the last column can
+also be changed in a running machine from the monitor:
+`qom-set /machine/peripheral/gpu trace "POWEREMU_TEX_TRACE=1"` (give the card
+`id=gpu`). The table is `hw/display/ppc_mac_gpu_switches.h`; a test keeps this
+list equal to it.
+
+| Name | Meaning | Not set | `trace` |
+|---|---|---|---|
+| `POWEREMU_FENCE_TRACE` | scratch register values the guest reads | off | yes |
+| `POWEREMU_POLL_TRACE` | registers the guest is polling | off | yes |
+| `POWEREMU_STALL_TRACE` | accesses before the guest stopped drawing | off | yes |
+| `POWEREMU_TEX_TRACE` | each texture and 2D pixel format, once | off | yes |
+| `POWEREMU_VP_TRACE` | vertex program inputs and results | off | yes |
+| `POWEREMU_YUV_TRACE` | contents of YUV textures | off | yes |
+| `PPCGPU_BLIT_LOG` | 2D copies, to /tmp/gpu_blit_* | off | yes |
+| `PPCGPU_RATE` | frames and draws a second | off | yes |
+| `PPCGPU_SEQ_LOG` | every 2D rectangle in order, to /tmp/gpu_seq.log | off | yes |
+| `PPCGPU_TEXDUMP` | textures to files in /tmp/texdump | off | yes |
+| `PPCGPU_WINDOWS` | the guest's windows as their copies show them (2: every copy) | off | yes |
+| `PPCGPU_DEBUG_LOG` | 1: every register access, to /tmp/gpu_all_access.log (slow) | off | no |
+| `PPCGPU_DIAG` | diagnostics, and 3D draws to /tmp/gpu_3d_draws.log | off | no |
+| `PPCGPU_SPOTLOG` | the first spot lights | off | no |
+| `PPCGPU_TEXLOG` | each changed texture of the RV280 | off | no |
+| `PPCGPU_TRACETEX` | fmt:w:h[:agp]: full state of draws sampling that texture | off | no |
+| `PPCGPU_TRAFFIC` | how the guest reaches the card, once a second | off | no |
+| `PPCGPU_ZCHECK` | check the depth buffer | off | no |
+| `PPCGPU_ZDEBUG` | show depth decisions in the picture | off | no |
+| `R300_DRAWLOG` | file: one line per draw, at most 200000 | off | no |
+| `R300_DUMP` | path prefix: ring state and surfaces | off | no |
+| `R300_RINGDUMP` | file: the command ring | off | no |
+| `SCREAMER_DEBUG` | audio counters | off | no |
+| `POWEREMU_WB_BE` | write fences and ring pointer back big-endian | little-endian | yes |
+| `PPCGPU_ASYNC_DRAW` | 1: draw on a thread of its own | off | no |
+| `PPCGPU_ASYNC_FENCE` | 0: fences synchronous, 1: deferred | hybrid | no |
+| `PPCGPU_CSQ` | queue count the guest reads: busy or idle | busy once after work | no |
+| `PPCGPU_FENCE_WAIT_US` | how long a hybrid fence waits | 250 | no |
+| `PPCGPU_NO_TILING` | 1: ignore surface tiling | tiling | no |
+| `PPCGPU_R200_DIRECT` | 0: do not draw directly to VRAM (RV280) | direct | no |
+| `PPCGPU_SPLIT` | 0: do not split large batches (RV280) | split | no |
+| `PPCGPU_VERIFY_FETCH` | 1: check vertex fetches | off | no |
+| `PPCGPU_VP` | 0: put vertex programs aside | on | no |
+| `PPCGPU_VP_MAP` | order of colour inputs: 0, 1 or 2 | 2 | no |
+| `R300_CPU_VS` | run R300 vertex programs on the CPU | GPU | no |
+| `R300_SURFWATCH` | watch CPU access to a tiled surface | off | no |
+| `R300_SYNC` | no batching of draws | batched | no |
+| `SCREAMER_RING` | audio ring size in frames | 8192 | no |
+| `PPC_STRICT_FP` | 1: all floating point in softfloat | fast paths | no |
+| `PPC_VMX_HOST` | 0: AltiVec without the host's vector unit | host | no |
+
+## Tests
+
+```bash
+tests/r300/run.sh                       # after a build: portable tests, then the Metal ones on a Mac
+make check                              # QEMU's own, with the branch's unit and qtests
+python3 tests/ppc-vmx/run.py --diff build/qemu-system-ppc   # needs clang, lld, llvm
+python3 tests/ppc-fp/run.py build/qemu-system-ppc           # the same
+```
+
+## Moving to a new QEMU release
+
+Merge the release tag; history is not rewritten and nothing is force-pushed.
+
+```bash
+git remote add upstream https://gitlab.com/qemu-project/qemu.git   # once
+git fetch upstream --tags
+git checkout -b merge-vX.Y.Z radeon-9700
+git merge vX.Y.Z
+```
+
+Conflicts come almost only from QEMU's own API changes (console, audio, qdev,
+vmstate, PowerPC decode); the device's files are new and do not conflict. Then,
+before merging the branch:
+
+1. Build `ppc-softmmu` and `m68k-softmmu` on Linux and macOS with no warnings.
+2. `make check`, `tests/r300/run.sh` and the two PowerPC differentials above.
+3. Boot Mac OS 9 and Tiger, with the card on a Mac and with `-vga std`.
+4. Point QemuMac's pinned Radeon commit at the result.
+
+## Sources and licence
+
+The additions are GPL-2.0-or-later, as their file headers say, within QEMU's
+GPL-2.0 ([COPYING](COPYING)). Commit authors are kept.
+
+- The card and the AGP bridge changes:
+  [linuxkid473/poweremu-qemu](https://github.com/linuxkid473/poweremu-qemu)
+  (branch `r300`), itself built on
+  [Spartan0285/PowerEmu](https://github.com/Spartan0285/PowerEmu) and
+  [ppcosxkvm](https://github.com/matthewdeaves/ppcosxkvm).
+- Screamer: Mark Cave-Ayland's driver, from [UTM](https://github.com/utmapp/UTM)'s QEMU.
+- Register names in `hw/display/r300/r300_regnames.h` follow
+  [Mesa](https://gitlab.freedesktop.org/mesa/mesa)'s r300 register file (MIT).
+
+## Panther guests
+
+Mac OS X 10.3.0 uses its existing ATI driver with the card. Its driver also
+needs the firmware to describe the full PCI memory window: the OpenBIOS above
+advertises only 256 MB, while the bridge implements 1 GB, so with a 128 MB card
+the register BAR falls outside and Panther cannot map it. Put this Forth before
+the card's own properties in `boot-command`, to advertise
+`0x80000000`-`0xbfffffff`:
 
 ```forth
 " /pci@f2000000" find-device
@@ -74,43 +230,5 @@ h# 0 encode-int encode+ h# 40000000 encode-int encode+
 " ranges" property device-end
 ```
 
-Join the lines with spaces when passing the command through `-prom-env`.
-This is a boot firmware setting; it does not modify the guest filesystem.
-
-## Moving to a new QEMU release
-
-```bash
-git fetch upstream --tags
-git rebase --onto vX.Y.Z vOLD radeon-9700
-ninja -C build qemu-system-ppc && tests/r300/run.sh
-git push --force-with-lease origin radeon-9700
-```
-
-Conflicts come almost only from QEMU's own API changes (the console, audio,
-qdev and vmstate APIs moved between 10.0 and 11.1; 11.2 moved more PowerPC
-instructions to decodetree and prefixed target helpers, so write `HELPER(x)`,
-not `helper_x`); the device's files are new and do not conflict. Debug switches are listed at the top of
-`hw/display/ppc_mac_gpu.c` and in its `trace` property.
-
-### Tiger texture colours and adjacent lightmaps (2026-09-27)
-
-Q3 exposed separate failures: DXT uploads needed the VRAM/aperture byte order
-and sampled BGRA component mapping, while an intermittent turquoise wall was
-an overwritten uncompressed lightmap. The ZMASK clear used the maximum height
-seen in earlier draws. Tiger Q3 draws with a 769-row guard extent but clears a
-768-row depth buffer; the extra 4096-byte row landed in the next texture
-allocation on subsequent launches. Clears now use the current clear scissor,
-with sample count and VRAM bounds applied. The inclusive scissor convention
-also matches Mesa's R300 register definitions and clear setup.
-
-The 2D system-memory upload paths now share their source-endian conversion;
-this is a separate consistency fix, not the cause of the clear overrun.
-`tests/r300/run.sh` includes distinct-channel upload fixtures and a boundary
-regression keeping the adjacent lightmap intact. The complete suite passed,
-including Metal raster tests and cold/warm binary-archive tests. Repeated
-Tiger Q3 demo runs with texture compression enabled retained correct wall
-and floor colours after the clear fix. Host screenshots and diagnostic logs
-are retained outside the repository; no game assets are included here.
-
-Guest screenshot readback (qemu#7/#8) and Aleph One's Tiger GLSL software
-fallback (qemu#10) remain separate open problems.
+Join the lines with spaces when passing the command through `-prom-env`. It is a
+firmware setting; it does not change the guest's disk.
