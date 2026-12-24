@@ -9,12 +9,14 @@ static inline uint64_t r300_clear_bytes(uint32_t scissor_br, uint64_t pitch,
                                         uint64_t vram_size)
 {
     uint32_t bottom = (scissor_br >> 13) & 0x1fff;
-    if (bottom < 1440 || !pitch || !samples || offset >= vram_size) {
+    /* At offset == vram_size nothing is left either way. */
+    if (bottom < 1440 || !pitch || !samples ||
+        offset >= vram_size) { /* mull-ignore: cxx_ge_to_gt */
         return 0;
     }
     uint64_t rows = (uint64_t)(bottom - 1440 + 1) * samples;
     uint64_t available = (vram_size - offset) / pitch;
-    if (rows > available) {
+    if (rows > available) { /* mull-ignore: cxx_gt_to_ge, equal is equal */
         rows = available;
     }
     return rows * pitch;

@@ -31,6 +31,10 @@ int main(void)
     assert(r300_clear_bytes(0x113e99f, 0, 1, 0, depth) == 0);
     assert(r300_clear_bytes(0x113e99f, pitch, 1, 0,
                             pitch * 2 + 1) == pitch * 2);
+    /* The clear starts inside video memory: what is left counts from there. */
+    assert(r300_clear_bytes(0x113e99f, pitch, 1, pitch, pitch * 3) ==
+           pitch * 2);
+    assert(r300_clear_bytes(0x113e99f, pitch, 1, pitch, pitch) == 0);
     free(vram);
     puts("R300 clear-boundary regression passed");
     return 0;

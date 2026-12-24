@@ -7,6 +7,37 @@
 
 static bool no_read(void *o, uint32_t a, void *d, uint32_t l) { return false; }
 
+/*
+ * Counts and lengths come from the guest.  Each buffer here is longer than
+ * the length given, so that a read past it shows as a wrong value.
+ */
+static void short_packets(void)
+{
+    /* Two arrays: formats in d[1], addresses in d[2] and d[3]. */
+    const uint32_t ptr[6] = { 2, 0x04040404, 0x100, 0x200, 0x300, 0x400 };
+    const uint32_t dw[4] = { 0x00020001, 0x00040003, 0xBAD0BAD0, 0xBAD0BAD0 };
+    R300Arrays arr;
+
+    r300_load_vbpntr(&arr, ptr, 0);
+    assert(arr.count == 0);
+    r300_load_vbpntr(&arr, ptr, 2);
+    assert(arr.count == 0);
+    r300_load_vbpntr(&arr, ptr, 3);
+    assert(arr.count == 1 && arr.a[0].addr == 0x100 && arr.a[1].addr == 0);
+    r300_load_vbpntr(&arr, ptr, 4);
+    assert(arr.count == 2 && arr.a[1].addr == 0x200);
+
+    assert(r300_index_at(dw, 2, true, 1) == 0x00040003);
+    assert(r300_index_at(dw, 2, true, 2) == 0);
+    assert(r300_index_at(dw, 2, false, 3) == 4);
+    assert(r300_index_at(dw, 2, false, 4) == 0);
+
+    assert(r300_msaa_offset(0, 0, 2, 64, 4, 1) != ~0u);
+    assert(r300_msaa_offset(0, 0, 2, 64, 4, 2) == ~0u);
+    assert(r300_msaa_offset(0, 0, 4, 64, 4, 4) == ~0u);
+    assert(r300_msaa_offset(0, 0, 3, 64, 4, 0) == ~0u);
+}
+
 int main(void)
 {
     static R300State st;
@@ -14,6 +45,7 @@ int main(void)
     char line[256];
     int mode = 0;
 
+    short_packets();
     assert(f);
     r300_state_reset(&st);
     while (fgets(line, sizeof(line), f)) {

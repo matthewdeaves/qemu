@@ -10,6 +10,7 @@
  */
 #include <fenv.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "fastfp.h"
 
@@ -129,7 +130,7 @@ static double reference(uint32_t op, double a, double b, double c, int *flags)
     return fused && (kind & 2) ? -d : d;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     static const uint32_t ops[] = {
         PPC_FF_ADD, PPC_FF_ADDS, PPC_FF_SUB, PPC_FF_SUBS, PPC_FF_MUL,
@@ -138,8 +139,10 @@ int main(void)
         PPC_FF_NMSUB, PPC_FF_NMSUBS,
     };
     unsigned long taken[16] = { 0 }, inexact_seen[16] = { 0 }, bad = 0;
+    /* Fewer cases may be asked for: tests/mutants.py runs this often. */
+    unsigned long cases = argc > 1 ? strtoul(argv[1], NULL, 0) : 2000000;
 
-    for (unsigned long i = 0; i < 2000000; i++) {
+    for (unsigned long i = 0; i < cases; i++) {
         uint64_t a, b, c;
 
         if (i < NSPECIAL * NSPECIAL * NSPECIAL) {
@@ -197,7 +200,7 @@ int main(void)
     }
     for (unsigned n = 0; n < 16; n++) {
         /* a path that takes nothing, or never says inexact, tests nothing */
-        if (taken[n] < 100000 || inexact_seen[n] < 10000 ||
+        if (taken[n] < cases / 20 || inexact_seen[n] < cases / 200 ||
             inexact_seen[n] == taken[n]) {
             printf("op %u: only %lu taken, %lu inexact\n", ops[n], taken[n],
                    inexact_seen[n]);

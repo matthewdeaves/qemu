@@ -176,6 +176,7 @@ make check                              # QEMU's own, with the branch's unit and
 python3 tests/ppc-vmx/run.py --diff build/qemu-system-ppc   # needs clang, lld, llvm
 python3 tests/ppc-fp/run.py build/qemu-system-ppc           # the same
 tests/lint-changed.py --tidy build                          # checkpatch and clang-tidy, our lines only
+python3 tests/mutants.py                                     # mutation score of the plain C; needs clang-19, mull
 ```
 
 Code taken over from other projects is listed in
