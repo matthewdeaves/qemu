@@ -116,7 +116,9 @@ char *r300_us_to_msl(const R300State *st, const R300FSDesc *desc,
  * own caches on the number instead of the text.  *ow_ar is whether the
  * program writes its W output from alpha ("ow = ar").
  */
+#ifndef R300_US_CACHE_MAX               /* mutation testing makes it small */
 #define R300_US_CACHE_MAX 2048          /* about 80 MB of source */
+#endif
 const char *r300_us_msl_cached(const R300State *st, const R300FSDesc *desc,
                                uint32_t *id, bool *ow_ar, const char **err);
 unsigned r300_us_cache_entries(void);

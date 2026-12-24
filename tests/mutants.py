@@ -28,10 +28,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 R300 = os.path.join(ROOT, 'hw/display/r300')
 SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c']
-# Each program runs once per mutant, so test_cache (20 s a run) is left out.
+# Each program runs once per mutant.  test_cache fills the shader cache twice
+# over, so the programs are built with a small one.
 TESTS = ['test_pvs', 'test_us', 'test_draw', 'test_features', 'test_upload',
          'test_clear', 'test_vs_build', 'test_writeback', 'test_state_ports',
-         'test_panther_resolve', 'test_limits']
+         'test_panther_resolve', 'test_limits', 'test_cache']
 MUTATE = """mutators: [%s]
 excludePaths: [tests/, /usr/]
 """
@@ -54,6 +55,7 @@ def main():
     os.environ['MULL_CONFIG'] = config
     os.environ['ASAN_OPTIONS'] = 'detect_leaks=0'    # the shader caches
     cc = ['clang-19', '-O2', '-g', '-grecord-command-line',
+          '-DR300_US_CACHE_MAX=40',
           '-fsanitize=address,bounds', '-fno-sanitize-recover=all',
           '-fpass-plugin=/usr/lib/mull-ir-frontend-19']
     objects = []
