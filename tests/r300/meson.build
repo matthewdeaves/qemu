@@ -19,7 +19,7 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_upload', 'test_clear', 'test_vs_build',
                 'test_writeback', 'test_state_ports',
                 'test_panther_resolve', 'test_limits', 'test_cache',
-                'test_pm4_framing']
+                'test_pm4_framing', 'test_us_alu']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
                    dependencies: libm, build_by_default: false)
   # MallocPreScribble: macOS fills new allocations, so a scratch array that

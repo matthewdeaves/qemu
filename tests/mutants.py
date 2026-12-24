@@ -31,7 +31,7 @@ SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c']
 TESTS = ['test_pvs', 'test_us', 'test_draw', 'test_features', 'test_upload',
          'test_clear', 'test_vs_build', 'test_writeback', 'test_state_ports',
          'test_panther_resolve', 'test_limits', 'test_cache',
-         'test_pm4_framing']
+         'test_pm4_framing', 'test_us_alu']
 # Tests of plain C that lives in headers, one source file each
 HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c']
 MUTATE = """mutators: [%s]
