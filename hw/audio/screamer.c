@@ -122,6 +122,18 @@ static int pmac_screamer_tx_transfer(ScreamerState *s, int max)
     DBDMA_io *io = &s->io;
     int samples;
 
+    /*
+     * A tail shorter than a frame can never be played.  Finish the command,
+     * or the pacing loop comes back to it for ever.  It counts as one frame
+     * so that a ring of nothing but such commands is paced like any other.
+     */
+    if (io->len && io->len < (1 << s->shift)) {
+        io->addr += io->len;
+        io->len = 0;
+        io->dma_end(io);
+        return 1;
+    }
+
     samples = MIN(io->len >> s->shift, s->samples - (s->wpos - s->rpos));
     samples = MIN(samples, max);
     for (int done = 0; done < samples;) {
