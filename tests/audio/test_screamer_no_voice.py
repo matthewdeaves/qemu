@@ -58,7 +58,7 @@ ring_code = source[sdbg_start:sdbg_end] + source[tx_start:tx_end]
 assert 'if (!s->voice) {' in ring_code and 's->rpos = s->wpos;' in ring_code, \
     'screamer_pace_cb no longer drains the ring with no voice -- update slice'
 assert ring_code.count('s->primed = false;') >= 2, \
-    'screamer_pace_cb no longer clears primed at both drain sites -- '
+    'screamer_pace_cb no longer clears primed at both drain sites -- ' \
     'update slice'
 
 settings_start = source.index(
@@ -68,7 +68,7 @@ settings_end = source.index(
 settings_code = source[settings_start:settings_end]
 assert settings_code.index('s->mixbuf = g_malloc0') < settings_code.index(
     'audio_be_open_out'), \
-    'screamer_update_settings no longer allocates the ring before '
+    'screamer_update_settings no longer allocates the ring before ' \
     'opening the voice -- update slice'
 
 cb_start = source.index(
