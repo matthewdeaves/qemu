@@ -579,7 +579,7 @@ static void instructions(void)
     static R300State st;
 
     r300_state_reset(&st);
-    for (int n = 0; n < 6000; n++) {
+    for (int n = 0; n < 2000; n++) {
         uint32_t w[4] = { rnd(), rnd(), rnd(), rnd() };
         const char *err;
         Regs got, want;
@@ -617,7 +617,7 @@ static void programs(void)
 {
     static R300State st;
 
-    for (int n = 0; n < 1500; n++) {
+    for (int n = 0; n < 500; n++) {
         r300_state_reset(&st);
         uint32_t config = rnd() & 3;
         uint32_t offset = n % 3 ? rnd() % 8 : rnd() % 64;

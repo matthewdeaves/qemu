@@ -114,6 +114,9 @@ def main():
     if only:
         programs = [p for p in programs
                     if os.path.basename(p) in TESTS]
+    # A cache kept from an earlier run of the same sources saves running
+    # again what was killed then.
+    cache = os.environ.get('MUTANTS_CACHE', os.path.join(out, 'cache'))
     for program in programs:
         # One worker: the tests may share files.  Mull's own 30 ms minimum
         # cuts off good runs on a busy machine and counts them as caught.
@@ -125,7 +128,7 @@ def main():
         subprocess.check_call(
             ['mull-runner-19', '--workers', '1', '--timeout', '120000',
              '--minimum-timeout', '2000', '--allow-surviving', '--no-output',
-             '--cache-path', os.path.join(out, 'cache'),
+             '--cache-path', cache,
              '--reporters', 'SQLite', '--report-dir', out,
              '--report-name', 'mutants', program, *extra],
             cwd=os.path.join(ROOT, 'tests/r300'), stdout=subprocess.DEVNULL)
