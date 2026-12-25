@@ -17,17 +17,11 @@
 #define R200_GMC_DST_CLIPPING          (1 << 3)
 
 /*
- * CNTL_BITBLT_MULTI (qemu#20): the header is 1 to 6 dwords depending on
- * which GMC bits are set, but body_dw is the packet's OWN declared length
- * -- a guest can set GMC bits implying a 6-dword header while declaring
- * body_dw as low as 4, which used to read d[4]/d[5] before any check of
- * body_dw ran (up to 2 dwords past what the walker's own packet_dw check
- * confirmed fits in the buffer). Each conditional read is now gated on
- * its own index fitting within body_dw, matching the "confirm before you
- * touch it" shape of the body_dw < hdr_dw + 3 triplet check that already
- * followed it. Pure (no I/O, no device-state mutation) so it can be
- * tested on its own (tests/r300/test_2d_packet_headers.c),
- * the same technique qemu#1 used for ppc_mac_gpu_process_pm4.
+ * CNTL_BITBLT_MULTI: the header is 1 to 6 dwords depending on which GMC
+ * bits are set, but body_dw is the packet's own declared length, and a
+ * guest may set bits for 6 dwords while declaring 4.  Each conditional
+ * dword is read only if its index is below body_dw.  Pure (no I/O, no
+ * device state), tested by tests/r300/test_2d_packet_headers.c.
  *
  * Precondition: body_dw >= 1 (d[0], the GMC word, is read unconditionally).
  * The only caller enforces this via its own body_dw >= 4 dispatch guard.

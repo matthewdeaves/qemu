@@ -639,14 +639,12 @@ typedef struct PPCMacGPUDisplayMode {
     bool crtc_ext;       /* true when CRTC extended mode active (kext) */
 } PPCMacGPUDisplayMode;
 
+#include "../../../hw/display/r300/r300_cp.h"
 #include "../../../hw/display/r300/r300_draw.h"
 
 #define TYPE_PPC_MAC_GPU "ppc-mac-gpu"
 #define TYPE_ATI_RADEON_9700 "ati-radeon-9700"
 OBJECT_DECLARE_SIMPLE_TYPE(PPCMacGPUState, PPC_MAC_GPU)
-
-#define PPC_MAC_GPU_IB_STREAMS  4       /* as deep as buffers may nest */
-#define PPC_MAC_GPU_PACKET_DW   16385   /* the longest packet */
 
 #define PPC_MAC_GPU_BBM_HDR_DW 6
 
@@ -853,23 +851,8 @@ struct PPCMacGPUState {
      */
     uint32_t r300_shadow[0x5000 / 4];
 
-    /*
-     * qemu#1: a ring packet deferred because it exceeds the ring's own
-     * usable capacity (ring_size_dw - 1) is staged here rather than left
-     * on the ring, so RPTR can still advance and free that space -- see
-     * ppc_mac_gpu_process_ring_buffer(). A PM4 header caps a single
-     * packet at 16385 dwords (type 0/3's 14-bit count field), so this
-     * can never need more room than that; ring_stage_len is 0 whenever
-     * nothing is staged. Fixed-size and included in the VMState buffer
-     * pattern already used for r300_shadow/hwc_pix/tiled_surfaces above,
-     * not a separate heap allocation: it must survive device reset (a
-     * guest reboot must not resume a stale partial packet from a prior
-     * boot) and save/restore (the source side has already acknowledged
-     * these dwords as consumed from the ring; losing them on restore
-     * would silently drop real guest commands).
-     */
-    uint32_t ring_stage_dw[16384];
-    uint32_t ring_stage_len;
+    /* The command processor's staged packets and depth (r300_cp.h) */
+    R300CP cp;
 
     /*
      * The control word, pitch/offsets and clip of the last CNTL_BITBLT_MULTI,
@@ -879,25 +862,6 @@ struct PPCMacGPUState {
      */
     uint32_t bbm_hdr[PPC_MAC_GPU_BBM_HDR_DW];
     uint32_t bbm_hdr_n;
-
-    /*
-     * A driver cuts its command stream into buffers without regard to
-     * packets.  Per level of indirection, the start of a packet that the
-     * last buffer ended in, and where that buffer ended.
-     */
-    uint32_t ib_carry_dw[PPC_MAC_GPU_IB_STREAMS][PPC_MAC_GPU_PACKET_DW];
-    uint32_t ib_carry_len[PPC_MAC_GPU_IB_STREAMS];
-    uint32_t ib_carry_end[PPC_MAC_GPU_IB_STREAMS];
-
-    /*
-     * How deep the guest has the command processor inside itself: command
-     * buffers that start command buffers, and whether the ring is being
-     * read.  Zero whenever no register write is in progress, so it is not
-     * part of the migrated state.
-     */
-    unsigned cp_ib_depth;
-    uint32_t cp_ib_dwords_left;    /* allowance for one outermost submission */
-    bool cp_ring_busy;
 
     /* Hardware cursor (patched qemu_vga.ndrv, MMIO BAR + 0xFF00) */
     uint32_t hwc_pix[64 * 64];

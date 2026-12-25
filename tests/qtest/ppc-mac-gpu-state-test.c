@@ -235,6 +235,31 @@ static void test_blit_header_reset(void)
 }
 
 /*
+ * A packet held in the card goes with the machine: its dwords have left the
+ * ring, so a snapshot without them would read the rest as headers.
+ */
+static void test_ring_stage_migrate(void)
+{
+    g_autofree char *path = temp_file();
+    QTestState *qts = start_card();
+    uint32_t at = LONG_PACKET_REST - 1;
+
+    ring_setup(qts);
+    stage_long_packet(qts);
+    save_machine(qts, path);
+    qtest_quit(qts);
+    qts = load_machine(CARD_ARGS, path);
+    g_assert_nonnull(qts);
+    /* the rest of the packet, and a register write behind it */
+    qtest_writel(qts, RING_PHYS + at * 4, PACKET0(BIOS_0_SCRATCH));
+    qtest_writel(qts, RING_PHYS + (at + 1) * 4, 0xfeedface);
+    reg_write(qts, CP_RB_WPTR, at + 2);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0xfeedface);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/*
  * The AGP command register, on the bridge that has the AGP capability when it
  * is asked for.  It sits on the other bus, again as device 11.
  */
@@ -334,6 +359,8 @@ int main(int argc, char **argv)
                    test_agp_command_reset);
     qtest_add_func("ppc-mac-gpu/state/agp-command-migrate",
                    test_agp_command_migrate);
+    qtest_add_func("ppc-mac-gpu/state/ring-stage-migrate",
+                   test_ring_stage_migrate);
     qtest_add_func("ppc-mac-gpu/state/trace", test_trace);
     return g_test_run();
 }

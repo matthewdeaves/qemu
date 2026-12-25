@@ -13,7 +13,8 @@ r300_dir = '../../hw/display/r300'
 r300_cargs = cc.get_supported_arguments('-ffp-contract=off')
 libr300_test = static_library('r300-test',
   files(r300_dir / 'r300_state.c', r300_dir / 'r300_pvs.c',
-        r300_dir / 'r300_us.c', r300_dir / 'r300_draw.c'),
+        r300_dir / 'r300_us.c', r300_dir / 'r300_draw.c',
+        r300_dir / 'r300_cp.c'),
   c_args: r300_cargs,
   build_by_default: false)
 libm = cc.find_library('m', required: false)
@@ -24,7 +25,7 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_panther_resolve', 'test_limits', 'test_cache',
                 'test_pm4_framing', 'test_us_alu', 'test_pvs_ref',
                 'test_cache_trim',
-                'test_2d_packet_headers']
+                'test_2d_packet_headers', 'test_cp_walk']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
                    c_args: r300_cargs,
                    dependencies: libm, build_by_default: false)
@@ -60,8 +61,7 @@ test('test_msaa_size',
 
 # These cut the function under test out of the device source and compile it.
 host_cc = ' '.join(cc.cmd_array())
-foreach name : ['test_cp_reads', 'test_pm4_ring', 'test_pm4_ring_flow',
-                'test_pm4_ib', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
+foreach name : ['test_cp_reads', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
                 'test_texview_bounds', 'test_debug_switches']
   test(name, python, args: files(name + '.py'), env: {'CC': host_cc},
        suite: ['unit', 'r300'])

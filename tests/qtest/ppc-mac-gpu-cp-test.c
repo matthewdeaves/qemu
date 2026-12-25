@@ -13,24 +13,15 @@
 
 #define MM_INDEX            0x0000
 #define MM_DATA             0x0004
-#define BIOS_0_SCRATCH      0x0010
 #define BIOS_1_SCRATCH      0x0014
-#define AIC_CTRL            0x01d0
-#define AIC_PT_BASE         0x01d8
-#define AIC_LO_ADDR         0x01dc
-#define AIC_HI_ADDR         0x01e0
-#define CP_RB_BASE          0x0700
-#define CP_RB_CNTL          0x0704
-#define CP_RB_RPTR          0x0710
-#define CP_RB_WPTR          0x0714
 #define CP_RB_RPTR_WR       0x071c
 #define CP_ME_CNTL          0x07d0
+/* where the device takes ME_HALT from */
+#define ME_CNTL_OFFSET      0x0086
 #define RB_RPTR_WR_ENA      (1u << 31)
 #define CP_IB_BASE          0x0738
 #define CP_IB_BUFSZ         0x073c
 
-/* Type-0 packet writing one register. */
-#define PACKET0(reg)        ((uint32_t)(reg) >> 2)
 
 /* Where the tests keep buffers: offsets into video memory, and RAM. */
 #define IB_A                0x1000u
@@ -38,9 +29,6 @@
 #define IB_C                0x7000u
 #define RBBM_SOFT_RESET     0x00f0
 #define CP_CSQ_CNTL         0x0740
-#define GART_TABLE          0x100000u
-#define RING_PHYS           0x200000u
-#define RING_GPU            0x10000000u
 
 /* The card reads command dwords big-endian, qtest's own order here. */
 static void vram_dwords(QTestState *qts, uint32_t offset,
@@ -125,17 +113,11 @@ static void test_ring_restart(void)
     const uint32_t left[] = { PACKET0(BIOS_0_SCRATCH), 0x0badf00d };
     const uint32_t next[] = { PACKET0(BIOS_1_SCRATCH), 3 };
 
-    qtest_writel(qts, GART_TABLE, bswap32(RING_PHYS | 1));
     for (unsigned i = 0; i < ARRAY_SIZE(first); i++) {
         qtest_writel(qts, RING_PHYS + i * 4, first[i]);
         qtest_writel(qts, RING_PHYS + (100 + i) * 4, left[i]);
     }
-    reg_write(qts, AIC_PT_BASE, GART_TABLE);
-    reg_write(qts, AIC_LO_ADDR, RING_GPU);
-    reg_write(qts, AIC_HI_ADDR, RING_GPU + 0xfff);
-    reg_write(qts, AIC_CTRL, 1);
-    reg_write(qts, CP_RB_BASE, RING_GPU);
-    reg_write(qts, CP_RB_CNTL, 8);
+    ring_setup(qts);
     reg_write(qts, CP_RB_WPTR, 2);
     g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 1);
 
@@ -173,17 +155,10 @@ static void test_ring_kicks_itself(void)
         PACKET0(CP_RB_WPTR), 4, PACKET0(BIOS_0_SCRATCH), 0x0badf00d,
     };
 
-    /* one page of card address space, the table's entries little-endian */
-    qtest_writel(qts, GART_TABLE, bswap32(RING_PHYS | 1));
     for (unsigned i = 0; i < ARRAY_SIZE(ring); i++) {
         qtest_writel(qts, RING_PHYS + i * 4, ring[i]);
     }
-    reg_write(qts, AIC_PT_BASE, GART_TABLE);
-    reg_write(qts, AIC_LO_ADDR, RING_GPU);
-    reg_write(qts, AIC_HI_ADDR, RING_GPU + 0xfff);
-    reg_write(qts, AIC_CTRL, 1);
-    reg_write(qts, CP_RB_BASE, RING_GPU);
-    reg_write(qts, CP_RB_CNTL, 8);
+    ring_setup(qts);
     reg_write(qts, CP_RB_WPTR, 2);
     assert_alive(qts);
     qtest_quit(qts);
@@ -494,6 +469,100 @@ static void test_ib_carry_dropped(void)
     qtest_quit(qts);
 }
 
+/*
+ * A packet held in the card belongs to the ring as it was set up: a reset
+ * or a new ring forgets it, and what then lies at the read pointer is read
+ * as a header again.  A write that leaves the ring's size alone does not.
+ */
+static void test_ring_stage_dropped(void)
+{
+    static const struct {
+        uint32_t reg, val;
+        bool dropped;
+    } ways[] = {
+        { RBBM_SOFT_RESET, 1, true },
+        { CP_RB_BASE, RING_GPU, true },
+        { CP_RB_CNTL, 9, true },
+        { CP_RB_RPTR, 0, true },
+        { CP_RB_CNTL, 8 | 0x100, false },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(ways); i++) {
+        QTestState *qts = start();
+        uint32_t rptr, mask;
+
+        ring_setup(qts);
+        stage_long_packet(qts);
+        reg_write(qts, ways[i].reg, ways[i].val);
+        rptr = reg_read(qts, CP_RB_RPTR);
+        mask = (2u << (reg_read(qts, CP_RB_CNTL) & 0x3f)) - 1;
+        qtest_writel(qts, RING_PHYS + rptr * 4, PACKET0(BIOS_0_SCRATCH));
+        qtest_writel(qts, RING_PHYS + ((rptr + 1) & mask) * 4, 0xfeedface);
+        reg_write(qts, CP_RB_WPTR, (rptr + 2) & mask);
+        g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==,
+                        ways[i].dropped ? 0xfeedface : 0);
+        qtest_quit(qts);
+    }
+}
+
+/* The read pointer set through RPTR_WR forgets the packet too. */
+static void test_ring_stage_rptr_wr(void)
+{
+    QTestState *qts = start();
+
+    ring_setup(qts);
+    stage_long_packet(qts);
+    reg_write(qts, CP_RB_CNTL, 8 | RB_RPTR_WR_ENA);
+    reg_write(qts, CP_RB_RPTR_WR, 0);
+    qtest_writel(qts, RING_PHYS, PACKET0(BIOS_0_SCRATCH));
+    qtest_writel(qts, RING_PHYS + 4, 0xfeedface);
+    reg_write(qts, CP_RB_WPTR, 2);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0xfeedface);
+    qtest_quit(qts);
+}
+
+/* A machine reset does as well. */
+static void test_ring_stage_reset(void)
+{
+    QTestState *qts = start();
+
+    ring_setup(qts);
+    stage_long_packet(qts);
+    qtest_system_reset(qts);
+    map_card(qts);
+    ring_setup(qts);
+    qtest_writel(qts, RING_PHYS, PACKET0(BIOS_0_SCRATCH));
+    qtest_writel(qts, RING_PHYS + 4, 0xfeedface);
+    reg_write(qts, CP_RB_WPTR, 2);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0xfeedface);
+    qtest_quit(qts);
+}
+
+/* What was queued while the engine was halted runs when it starts again. */
+static void set_me_cntl(QTestState *qts, uint32_t val)
+{
+    /* the offset is not a multiple of 4: only MM_INDEX writes it whole */
+    reg_write(qts, MM_INDEX, ME_CNTL_OFFSET);
+    reg_write(qts, MM_DATA, val);
+}
+
+static void test_ring_halt_resume(void)
+{
+    QTestState *qts = start();
+
+    ring_setup(qts);
+    set_me_cntl(qts, 1u << 28);
+    qtest_writel(qts, RING_PHYS, PACKET0(BIOS_0_SCRATCH));
+    qtest_writel(qts, RING_PHYS + 4, 0xfeedface);
+    reg_write(qts, CP_RB_WPTR, 2);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0);
+    g_assert_cmpuint(reg_read(qts, CP_RB_RPTR), ==, 0);
+    set_me_cntl(qts, 0);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0xfeedface);
+    g_assert_cmpuint(reg_read(qts, CP_RB_RPTR), ==, 2);
+    qtest_quit(qts);
+}
+
 /* Data read as a header writes nothing, and nothing after it runs. */
 static void test_ib_runaway(void)
 {
@@ -639,5 +708,11 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/cp/ib-cut-anywhere", test_ib_cut_anywhere);
     qtest_add_func("ppc-mac-gpu/cp/ib-carry-dropped", test_ib_carry_dropped);
     qtest_add_func("ppc-mac-gpu/cp/ib-runaway", test_ib_runaway);
+    qtest_add_func("ppc-mac-gpu/cp/ring-stage-dropped",
+                   test_ring_stage_dropped);
+    qtest_add_func("ppc-mac-gpu/cp/ring-stage-rptr-wr",
+                   test_ring_stage_rptr_wr);
+    qtest_add_func("ppc-mac-gpu/cp/ring-stage-reset", test_ring_stage_reset);
+    qtest_add_func("ppc-mac-gpu/cp/ring-halt-resume", test_ring_halt_resume);
     return g_test_run();
 }

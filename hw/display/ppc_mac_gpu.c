@@ -32,7 +32,7 @@
 #include "r300/r300_upload.h"
 #include "r300/r300_clear.h"
 #include "r200_2d.h"
-#include "r300/r300_pm4.h"
+#include "r300/r300_cp.h"
 #include "radeon_writeback.h"
 #include <math.h>
 #include <sched.h>
@@ -7937,92 +7937,86 @@ static double ppc_mac_gpu_log_time(void)
     return g_get_real_time() / 1e6;
 }
 
-/*
- * qemu#1: a packet whose declared length runs past size_dw is left
- * unconsumed, header included, rather than dispatched short or read out of
- * bounds. The caller (ring: ppc_mac_gpu_process_ring_buffer; IB:
- * ppc_mac_gpu_execute_ib) must only acknowledge the dwords this function
- * actually consumed -- an unconditional "everything up to here is done"
- * turns an incomplete packet's still-unread tail into a bogus header the
- * next submission decodes as new register writes (the qemu#1
- * MC_FB_LOCATION/MC_AGP_LOCATION corruption that flooded "IB lost").
- * Returns the number of dwords actually consumed in complete packets.
- */
 static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                           uint32_t *pm4_data,
                                           uint32_t size_dw,
                                           uint32_t hdr, uint32_t type,
                                           uint32_t i);
 
-static uint32_t ppc_mac_gpu_process_pm4(PPCMacGPUState *s,
-                                     uint32_t *pm4_data,
-                                     uint32_t size_dw)
+/* What r300_cp.c leaves to the card. */
+static uint32_t cp_dispatch(void *opaque, uint32_t *data, uint32_t size,
+                            uint32_t at)
 {
-    g_in_pm4++;
-    uint32_t i = 0;
-    while (i < size_dw) {
-        uint32_t hdr = pm4_data[i];
-        uint32_t type = (hdr >> 30) & 3;
-        uint32_t packet_dw = r300_pm4_packet_dw(hdr);
+    uint32_t hdr = data[at - 1], type = hdr >> 30;
+    FILE *rd = r300_ringdump();
 
-        /* The stream is lost: nothing further in this buffer is written. */
-        if (r300_pm4_is_runaway(hdr)) {
-            ppc_mac_gpu_pm4_runaway(s, pm4_data, size_dw, i);
-            pm4_miss.runaway_at = i;
-            i = size_dw;
-            break;
-        }
+    if (rd) {
+        uint32_t n = r300_pm4_packet_dw(hdr) - 1;
 
-        /* Leave an incomplete packet, header included, unconsumed (qemu#1):
-         * the caller must not acknowledge it as processed. Logged
-         * (rate-limited, with a running total) so a live run can confirm
-         * this actually fires -- i.e. that the guest really does bump
-         * WPTR/submit an IB mid-packet, the precondition the qemu#1
-         * corruption needed. Zero deferrals over a run long enough to have
-         * hung before means this fix, while still correct, was not what
-         * caused that particular hang. */
-        if (packet_dw > size_dw - i) {
-            if (++pm4_miss.incomplete <= PM4_MISS_LINES) {
-                qemu_log("ppc-mac-gpu: PM4 deferred incomplete packet "
-                         "t=%.2f source=%s hdr=%08x type=%u need=%u have=%u "
-                         "at=%u depth=%d total=%"PRIu64"\n",
-                         ppc_mac_gpu_log_time(), cp_submission, hdr, type,
-                         packet_dw, size_dw - i, i, g_in_pm4,
-                         pm4_miss.incomplete);
-            }
-            if (r300_ringdump()) {
-                fprintf(r300_ringdump(), "X %08x need=%u have=%u at=%u "
-                        "depth=%d\n", hdr, packet_dw, size_dw - i, i,
-                        g_in_pm4);
-            }
-            break;
+        fprintf(rd, "%c%u %08x:", "0123"[type], g_in_pm4, hdr);
+        for (uint32_t k = 0; k < n && at + k < size && k < 512; k++) {
+            fprintf(rd, " %08x", data[at + k]);
         }
-
-        FILE *rd = r300_ringdump();
-        if (rd) {
-            uint32_t n = packet_dw - 1;
-            fprintf(rd, "%c%u %08x:", "0123"[type], g_in_pm4, hdr);
-            for (uint32_t k = 0; k < n && i + 1 + k < size_dw && k < 512; k++) {
-                fprintf(rd, " %08x", pm4_data[i + 1 + k]);
-            }
-            fputc('\n', rd);
-        }
-        i++;
-        i = ppc_mac_gpu_pm4_dispatch(s, pm4_data, size_dw, hdr, type, i);
+        fputc('\n', rd);
     }
-    g_in_pm4--;
-    return i;
+    return ppc_mac_gpu_pm4_dispatch(opaque, data, size, hdr, type, at);
 }
 
-/*
- * Dispatches one already-validated, fully-present packet (the walker
- * above only calls this once packet_dw dwords are confirmed to fit)
- * and returns the new stream position -- i advanced by exactly this
- * packet's own length. Split out from ppc_mac_gpu_process_pm4 so the
- * walker's framing/consumption logic (qemu#1) can be extracted and
- * tested on its own, with this function stubbed out by a recording
- * test double (tests/r300/test_pm4_ring.py) -- no behavior change.
- */
+/* Counted every time, the first few logged, with where they came from. */
+static void cp_incomplete(void *opaque, const uint32_t *data, uint32_t size,
+                          uint32_t at)
+{
+    uint32_t hdr = data[at], need = r300_pm4_packet_dw(hdr);
+
+    if (++pm4_miss.incomplete <= PM4_MISS_LINES) {
+        qemu_log("ppc-mac-gpu: PM4 deferred incomplete packet "
+                 "t=%.2f source=%s hdr=%08x type=%u need=%u have=%u "
+                 "at=%u depth=%d total=%"PRIu64"\n",
+                 ppc_mac_gpu_log_time(), cp_submission, hdr, hdr >> 30,
+                 need, size - at, at, g_in_pm4, pm4_miss.incomplete);
+    }
+    if (r300_ringdump()) {
+        fprintf(r300_ringdump(), "X %08x need=%u have=%u at=%u depth=%d\n",
+                hdr, need, size - at, at, g_in_pm4);
+    }
+}
+
+static void cp_runaway(void *opaque, const uint32_t *data, uint32_t size,
+                       uint32_t at)
+{
+    ppc_mac_gpu_pm4_runaway(opaque, data, size, at);
+    pm4_miss.runaway_at = at;
+}
+
+static uint32_t cp_walk(void *opaque, uint32_t *data, uint32_t size);
+static bool cp_read_ring(void *opaque, uint32_t offset, uint32_t *dst,
+                         uint32_t n);
+static void cp_ring_fetched(void *opaque, const uint32_t *data, uint32_t n);
+
+#define CP_OPS(s) (&(const R300CPOps){ \
+    .opaque = (s), .dispatch = cp_dispatch, .incomplete = cp_incomplete, \
+    .runaway = cp_runaway, .walk = cp_walk, .read_ring = cp_read_ring, \
+    .ring_fetched = cp_ring_fetched })
+
+/* Runs the whole packets of a buffer; returns the dwords they took. */
+static uint32_t ppc_mac_gpu_process_pm4(PPCMacGPUState *s,
+                                        uint32_t *pm4_data,
+                                        uint32_t size_dw)
+{
+    uint32_t done;
+
+    g_in_pm4++;
+    done = r300_cp_walk(CP_OPS(s), pm4_data, size_dw);
+    g_in_pm4--;
+    return done;
+}
+
+static uint32_t cp_walk(void *opaque, uint32_t *data, uint32_t size)
+{
+    return ppc_mac_gpu_process_pm4(opaque, data, size);
+}
+
+/* One packet that is all there; returns the position after it. */
 static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                           uint32_t *pm4_data,
                                           uint32_t size_dw,
@@ -9331,8 +9325,8 @@ static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
     qemu_log("ppc-mac-gpu: PM4 runaway header, rest of the buffer dropped: "
              "hdr=%08x at=%u of %u depth=%d ib=%08x; headers before, "
              "offset:value %u:%08x %u:%08x %u:%08x\n",
-             data[at], at, size_dw, s->cp_ib_depth,
-             s->cp_ib_depth ? s->regs.cp_ib_base : 0,
+             data[at], at, size_dw, s->cp.ib_depth,
+             s->cp.ib_depth ? s->regs.cp_ib_base : 0,
              prev_at[0], data[prev_at[0]], prev_at[1], data[prev_at[1]],
              prev_at[2], data[prev_at[2]]);
 }
@@ -9340,12 +9334,7 @@ static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
 /* The CP is reset or its ring set up anew: no packet is waited for. */
 static void ppc_mac_gpu_cp_drop_carry(PPCMacGPUState *s)
 {
-    for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
-        if (s->ib_carry_len[k]) {
-            pm4_miss.carry_reset++;
-            s->ib_carry_len[k] = 0;
-        }
-    }
+    pm4_miss.carry_reset += r300_cp_drop_carry(&s->cp);
 }
 
 /* Diagnostic history is bounded per process, like the original IB report.
@@ -9754,14 +9743,6 @@ static struct {
     uint32_t base, size_dw, consumed;
 } last_ib;
 
-/*
- * A guest may have a command buffer start itself, or start others without
- * end.  The hardware has two levels of indirection; allow a few more, and
- * bound the total too, since each level can hold thousands of starts.
- */
-#define CP_IB_MAX_DEPTH     4
-#define CP_IB_MAX_DWORDS    (16 * 1024 * 1024)  /* per outermost submission */
-
 static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
                                uint32_t ib_size_dw);
 
@@ -9769,24 +9750,16 @@ static void ppc_mac_gpu_execute_ib(PPCMacGPUState *s,
                                     uint32_t ib_base,
                                     uint32_t ib_size_dw)
 {
-    uint32_t cost = MAX(ib_size_dw, 16);    /* a tiny one costs a fetch too */
-
-    if (s->cp_ib_depth == 0 && !s->cp_ring_busy) {
-        s->cp_ib_dwords_left = CP_IB_MAX_DWORDS;
-    }
-    if (s->cp_ib_depth >= CP_IB_MAX_DEPTH || cost > s->cp_ib_dwords_left) {
+    if (!r300_cp_ib_enter(&s->cp, ib_size_dw)) {
         s->regs.stall_ib_lost++;
         qemu_log_mask(LOG_GUEST_ERROR, "ppc-mac-gpu: command buffer "
                       "base=%08x size=%u dropped: %s\n", ib_base, ib_size_dw,
-                      s->cp_ib_depth >= CP_IB_MAX_DEPTH
+                      s->cp.ib_depth >= R300_CP_IB_STREAMS
                       ? "nested too deep" : "submission too long");
         return;
     }
-    /* A size refused below is not fetched and costs only the minimum. */
-    s->cp_ib_dwords_left -= ib_size_dw > 0x100000 ? 16 : cost;
-    s->cp_ib_depth++;
     ppc_mac_gpu_run_ib(s, ib_base, ib_size_dw);
-    s->cp_ib_depth--;
+    r300_cp_ib_leave(&s->cp);
 }
 
 static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
@@ -9795,7 +9768,7 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
     if (r300_ringdump()) {
         fprintf(r300_ringdump(), "IB base=%08x size=%u\n", ib_base, ib_size_dw);
     }
-    if (ib_size_dw == 0 || ib_size_dw > 0x100000) {
+    if (ib_size_dw == 0 || ib_size_dw > R300_CP_IB_MAX_SIZE) {
         s->regs.stall_ib_lost++;
         qemu_log("ppc-mac-gpu: IB lost: base=%08x size=%u\n", ib_base, ib_size_dw);
         return;
@@ -9892,28 +9865,12 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
         fputc('\n', r300_ringdump());
     }
 
-    /*
-     * The CP parses each level of indirection as one stream: a packet the
-     * last buffer of this level ended in goes on in this one, whether or
-     * not this one starts where that one ended (counted when it does not).
-     */
-    unsigned stream = MIN(MAX(s->cp_ib_depth, 1),
-                          PPC_MAC_GPU_IB_STREAMS) - 1;
-    uint32_t staged = s->ib_carry_len[stream];
-    uint32_t total = staged + ib_size_dw;
-    uint32_t *words = ib_data;
-
-    if (staged) {
-        words = g_malloc(total * 4);
-        memcpy(words, s->ib_carry_dw[stream], staged * 4);
-        memcpy(words + staged, ib_data, ib_size_dw * 4);
-        pm4_miss.carry_jumped += ib_base != s->ib_carry_end[stream];
-        s->ib_carry_len[stream] = 0;
-    }
-
     uint64_t runaways = pm4_miss.runaway;
-    uint32_t done = ppc_mac_gpu_process_pm4(s, words, total);
-    uint32_t consumed = done > staged ? done - staged : 0; /* of this one */
+    R300CPIB ib = r300_cp_ib(&s->cp, CP_OPS(s), ib_base, ib_data, ib_size_dw);
+    uint32_t staged = ib.staged, consumed = ib.consumed;
+    bool cut = ib.done < ib.total;
+
+    pm4_miss.carry_jumped += ib.jumped;
 
     if (pm4_miss.runaway != runaways) {
         s->regs.stall_ib_lost++;
@@ -9922,12 +9879,7 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
         s->regs.stall_ib_dwords += ib_size_dw;
     }
 
-    if (done < total) {
-        /* The walker leaves only a packet longer than what is left. */
-        assert(total - done < PPC_MAC_GPU_PACKET_DW);
-        memcpy(s->ib_carry_dw[stream], words + done, (total - done) * 4);
-        s->ib_carry_len[stream] = total - done;
-        s->ib_carry_end[stream] = ib_base + ib_size_dw * 4;
+    if (cut) {
         pm4_miss.carried++;
         if (++pm4_miss.ib_cut <= PM4_MISS_LINES) {
             uint32_t after[8] = { 0 };
@@ -9938,7 +9890,7 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
             qemu_log("ppc-mac-gpu: IB truncated tail t=%.2f hdr=%08x "
                      "base=%08x size=%u consumed=%u prev_ib=%s prev_base=%08x prev_size=%u "
                      "prev_consumed=%u prev_end=%08x gap=%" PRId64 "\n",
-                     ppc_mac_gpu_log_time(), words[done],
+                     ppc_mac_gpu_log_time(), ib.tail_hdr,
                      ib_base, ib_size_dw, consumed,
                      last_ib.valid ? "yes" : "no", last_ib.base,
                      last_ib.size_dw, last_ib.consumed,
@@ -9977,201 +9929,68 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
 
     last_ib = (typeof(last_ib)){
         .valid = true, .base = ib_base, .size_dw = ib_size_dw,
-        .consumed = consumed, .deferred = (done < total),
+        .consumed = consumed, .deferred = cut,
     };
-
-    if (words != ib_data) {
-        g_free(words);
-    }
     g_free(ib_data);
 }
 
-/*
- * Process commands from the CP ring buffer.
- *
- * Called when CP_RB_WPTR advances. Reads PM4 packets from the ring buffer
- * (located in AGP/system RAM via GART) between old_rptr and new_wptr,
- * handling wrap-around based on the ring buffer size in CP_RB_CNTL.
- *
- * On real R200 hardware:
- *   - CP_RB_CNTL bits[5:0] = log2 of ring size in QWords (8 bytes)
- *   - Ring size in DWords = 2 << rb_bufsz
- *   - RPTR and WPTR are in DWord units
- *   - Ring wraps at (ring_size_dw - 1)
- */
-/* Bound each process_pm4() pass over ring data so one WPTR update covering
- * a large batch (legal ring sizes run well past this) can't turn into an
- * unbounded parse; see the chunk loop below. */
-#define RING_BATCH_MAX_DW 65536
-
-/*
- * Advances CP_RB_RPTR by exactly the dwords actually consumed (in complete
- * packets), never by the full (new_wptr - old_rptr) span the guest asked
- * for. Every early return below (bad rb_bufsz, empty/oversized count, a
- * failed ring read) used to be silently acknowledged as fully processed by
- * the WPTR handler's unconditional rptr write that followed every call
- * here, which is the same qemu#1 unconsumed-data-marked-done bug as an
- * incomplete packet's dropped tail -- so cp_rb_rptr is left untouched
- * (still old_rptr, via the caller's own read of it before this call) on
- * every path that does not reach the "consumed" line below.
- */
-static void ppc_mac_gpu_read_ring(PPCMacGPUState *s,
-                                             uint32_t old_rptr,
-                                             uint32_t new_wptr)
+static bool cp_read_ring(void *opaque, uint32_t offset, uint32_t *dst,
+                         uint32_t n)
 {
-    uint32_t rb_bufsz = s->regs.cp_rb_cntl & 0x3F;
-    if (rb_bufsz == 0 || rb_bufsz > 25) {
-        return; /* Invalid or uninitialized */
+    PPCMacGPUState *s = opaque;
+    PPCMacGPUCPReadTrace read;
+
+    if (!ppc_mac_gpu_read_dwords(s, s->regs.cp_rb_base + offset * 4, dst, n,
+                                 &read)) {
+        ppc_mac_gpu_dump_ib_lost_diag(s, &read, true);
+        return false;
     }
-    uint32_t ring_size_dw = 2U << rb_bufsz;
-    uint32_t ring_mask = ring_size_dw - 1;
+    ppc_mac_gpu_cp_read_good(s, 1, &read);
+    return true;
+}
 
-    /* Calculate number of new DWords to process */
-    uint32_t count = (new_wptr - old_rptr) & ring_mask;
-    if (count == 0 || count > ring_size_dw) {
-        return;
-    }
-
-    /* Prepend any packet staged out of a prior call (see ring_stage_dw's
-     * declaration) so it is reassembled with this call's freshly published
-     * dwords before dispatch. */
-    uint32_t staged_len = s->ring_stage_len;
-    uint32_t total = staged_len + count;
-    uint32_t *data = g_malloc(total * 4);
-    if (staged_len) {
-        memcpy(data, s->ring_stage_dw, staged_len * 4);
-    }
-
-    /* Read ring buffer data via GART translation.
-     * The ring buffer base (CP_RB_BASE) is an AGP address that needs
-     * GART translation to access system RAM. In runs up to the ring's
-     * end, where it wraps to its base. */
-    for (uint32_t i = 0; i < count; ) {
-        uint32_t offset_dw = (old_rptr + i) & ring_mask;
-        uint32_t run = MIN(count - i, ring_mask + 1 - offset_dw);
-
-        PPCMacGPUCPReadTrace read;
-        if (!ppc_mac_gpu_read_dwords(s, s->regs.cp_rb_base + offset_dw * 4,
-                                     data + staged_len + i, run, &read)) {
-            ppc_mac_gpu_dump_ib_lost_diag(s, &read, true);
-            g_free(data);
-            return;
-        }
-        ppc_mac_gpu_cp_read_good(s, 1, &read);
-        i += run;
-    }
-
-    gpu_debug_log("RING: processing %u dwords (rptr=%u wptr=%u rb_bufsz=%u)",
-                  count, old_rptr, new_wptr, rb_bufsz);
-
-    const char *saved_submission = cp_submission;
+static void cp_ring_fetched(void *opaque, const uint32_t *data, uint32_t n)
+{
+    gpu_debug_log("RING: processing %u dwords", n);
     cp_submission = "ring";
-    pm4_kick_sums(s, data, total);
-
-    /* qemu#1: process in bounded chunks so a large batch can't stall the
-     * ring the way an outright reject of the whole batch used to (RPTR
-     * never advanced, so the next identical WPTR write hit the same
-     * rejection again). Only a defer with zero progress ends the loop: a
-     * packet split by a synthetic chunk boundary still makes progress
-     * within that chunk (everything before it dispatched normally) and
-     * the next iteration starts a fresh, full-width chunk right at it --
-     * every packet fits within RING_BATCH_MAX_DW (a PM4 header caps one
-     * packet at 16385 dwords), so the only way to make zero progress is a
-     * packet that does not fit in what remains of `total` at all, a
-     * genuine wait-for-more-data case.
-     */
-    uint32_t consumed_total = 0;
-    while (consumed_total < total) {
-        uint32_t chunk = MIN(total - consumed_total,
-                              (uint32_t)RING_BATCH_MAX_DW);
-        uint32_t consumed = ppc_mac_gpu_process_pm4(s, data + consumed_total,
-                                                     chunk);
-        consumed_total += consumed;
-        if (consumed == 0) {
-            break;
-        }
-    }
-    cp_submission = saved_submission;
-
-    uint32_t leftover = total - consumed_total;
-    uint32_t fresh_consumed = consumed_total > staged_len
-                                   ? consumed_total - staged_len : 0;
-
-    /*
-     * A packet already being staged entering this call (staged_len > 0)
-     * must stay staged for as long as it remains incomplete: its already-
-     * published dwords were freed from the ring on a prior call, and
-     * there is no "put it back" once that has happened. A packet staged
-     * for the first time this call is the genuine-deadlock case: nothing
-     * completed (fresh_consumed == 0) and this call alone published the
-     * ring's entire usable capacity (ring_size_dw - 1, the one-slot-
-     * reserved convention real CP ring producers use, e.g. Linux's
-     * radeon_ring.c), so the guest cannot publish the remainder without
-     * WPTR overtaking RPTR. Anything else is an ordinary deferral: the
-     * ring still has room for the rest to arrive with a later WPTR
-     * write, so RPTR is left exactly where the pre-existing (tested)
-     * behaviour puts it and nothing is staged.
-     */
-    bool keep_staging = leftover > 0 &&
-                         (staged_len > 0 ||
-                          (fresh_consumed == 0 && count >= ring_size_dw - 1));
-
-    if (leftover > 0 && !keep_staging) {
-        /* The tail of this WPTR update is an incomplete packet: proof (for
-         * a live qemu#1 run) that the guest really does bump WPTR
-         * mid-packet -- the precondition the old unconditional-ack bug
-         * needed to corrupt MC_FB_LOCATION/MC_AGP_LOCATION. */
-        if (++pm4_miss.ring_wait <= PM4_MISS_LINES) {
-            qemu_log("ppc-mac-gpu: PM4 deferred at ring boundary t=%.2f "
-                     "rptr=%u wptr=%u count=%u consumed=%u total=%"PRIu64"\n",
-                     ppc_mac_gpu_log_time(), old_rptr, new_wptr, count,
-                     fresh_consumed, pm4_miss.ring_wait);
-        }
-        s->ring_stage_len = 0;
-    } else if (keep_staging) {
-        /* leftover can never exceed ring_stage_dw's capacity: it is
-         * always the already-available prefix of exactly one incomplete
-         * packet, capped by the PM4 header format itself (16385 dwords,
-         * see above). */
-        assert(leftover <= ARRAY_SIZE(s->ring_stage_dw));
-        memcpy(s->ring_stage_dw, data + consumed_total, leftover * 4);
-        s->ring_stage_len = leftover;
-        fresh_consumed = count; /* All of it safely copied out and staged. */
-        pm4_miss.ring_staged++;
-        qemu_log("ppc-mac-gpu: PM4 ring packet exceeds ring capacity, "
-                 "staged %u dwords in device rptr=%u wptr=%u count=%u "
-                 "ring_size=%u total=%"PRIu64"\n", leftover, old_rptr,
-                 new_wptr, count, ring_size_dw, pm4_miss.ring_staged);
-    } else {
-        s->ring_stage_len = 0; /* Fully consumed: drop any old stage. */
-    }
-
-    g_free(data);
-
-    s->regs.cp_rb_rptr = (old_rptr + fresh_consumed) & ring_mask;
-    s->regs.stall_ring_dwords += fresh_consumed;
-    r200_traffic.ring_dwords += fresh_consumed;
+    pm4_kick_sums(opaque, data, n);
 }
 
 /*
- * A packet in the ring, or in a buffer it starts, can write the registers
- * that start the ring.  The read pointer has not moved yet at that point,
- * so reading again from inside would replay the same packets for ever:
- * the value is kept and nothing more happens until the next write.
+ * CP_RB_WPTR has moved: run what lies between the pointers.  The read
+ * pointer moves only past what was run, or kept in the card.
  */
 static void ppc_mac_gpu_process_ring_buffer(PPCMacGPUState *s,
-                                             uint32_t old_rptr,
-                                             uint32_t new_wptr)
+                                            uint32_t old_rptr,
+                                            uint32_t new_wptr)
 {
-    if (s->cp_ring_busy) {
+    const char *saved_submission = cp_submission;
+    R300CPRing r;
+    bool ran = r300_cp_ring(&s->cp, CP_OPS(s), s->regs.cp_rb_cntl, old_rptr,
+                            new_wptr, &r);
+
+    cp_submission = saved_submission;
+    if (!ran) {
         return;
     }
-    if (s->cp_ib_depth == 0) {
-        s->cp_ib_dwords_left = CP_IB_MAX_DWORDS;
+
+    if (r.staged) {
+        pm4_miss.ring_staged++;
+        qemu_log("ppc-mac-gpu: PM4 ring packet exceeds ring capacity, "
+                 "staged %u dwords in device rptr=%u wptr=%u count=%u "
+                 "ring_size=%u total=%"PRIu64"\n", r.leftover, old_rptr,
+                 new_wptr, r.count, r.ring_size, pm4_miss.ring_staged);
+    } else if (r.leftover && ++pm4_miss.ring_wait <= PM4_MISS_LINES) {
+        /* the guest moved the pointer into the middle of a packet */
+        qemu_log("ppc-mac-gpu: PM4 deferred at ring boundary t=%.2f "
+                 "rptr=%u wptr=%u count=%u consumed=%u total=%"PRIu64"\n",
+                 ppc_mac_gpu_log_time(), old_rptr, new_wptr, r.count,
+                 r.consumed, pm4_miss.ring_wait);
     }
-    s->cp_ring_busy = true;
-    ppc_mac_gpu_read_ring(s, old_rptr, new_wptr);
-    s->cp_ring_busy = false;
+
+    s->regs.cp_rb_rptr = r.rptr;
+    s->regs.stall_ring_dwords += r.consumed;
+    r200_traffic.ring_dwords += r.consumed;
 }
 
 /* The last command packets pushed in by hand, for the stall report. */
@@ -11582,7 +11401,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
              * packet (see ring_stage_dw's declaration) belongs to a
              * command stream the guest is explicitly abandoning here,
              * same as a CP_RB_BASE/CNTL/RPTR reinit. */
-            s->ring_stage_len = 0;
+            s->cp.ring_stage_len = 0;
             ppc_mac_gpu_cp_drop_carry(s);
         }
         break;
@@ -11912,7 +11731,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
          * it was read relative to the OLD base/position, so drop it
          * rather than prepend stale bytes to the reinitialized ring's
          * first real traffic. */
-        s->ring_stage_len = 0;
+        s->cp.ring_stage_len = 0;
         ppc_mac_gpu_cp_drop_carry(s);
         s->regs.cp_rb_base = val;
         gpu_debug_log("CP_SETUP RB_BASE=0x%08x", (uint32_t)val);
@@ -11931,14 +11750,14 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
          * packet already staged. See RB_BASE above for why a real
          * reinit clears the stage. */
         if (((uint32_t)val & 0x3F) != (s->regs.cp_rb_cntl & 0x3F)) {
-            s->ring_stage_len = 0;
+            s->cp.ring_stage_len = 0;
             ppc_mac_gpu_cp_drop_carry(s);
         }
         s->regs.cp_rb_cntl = val;
         gpu_debug_log("CP_SETUP RB_CNTL=0x%08x (log2size=%u)", (uint32_t)val, (uint32_t)val & 0x3f);
         break;
     case R200_CP_RB_RPTR:
-        s->ring_stage_len = 0; /* qemu#1: ring reinit, see RB_BASE above */
+        s->cp.ring_stage_len = 0; /* qemu#1: ring reinit, see RB_BASE above */
         ppc_mac_gpu_cp_drop_carry(s);
         s->regs.cp_rb_rptr = val;
         ppc_mac_gpu_rptr_writeback(s);
@@ -11956,7 +11775,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
         if (s->regs.cp_rb_cntl & R200_CP_RB_CNTL_RPTR_WR_ENA) {
             uint32_t log2 = s->regs.cp_rb_cntl & 0x3F;
 
-            s->ring_stage_len = 0;
+            s->cp.ring_stage_len = 0;
             ppc_mac_gpu_cp_drop_carry(s);
             s->regs.cp_rb_rptr = log2 && log2 <= 25 ? val & ((2u << log2) - 1)
                                                     : val;
@@ -12716,7 +12535,7 @@ static void ppc_mac_gpu_reset(DeviceState *dev)
     s->reset_gen++;
     memset(&s->regs, 0, sizeof(s->regs));
     s->hwc_w = s->hwc_h = s->hwc_idx = 0;
-    s->ring_stage_len = 0; /* qemu#1: don't resume a stale partial packet */
+    s->cp.ring_stage_len = 0; /* qemu#1: don't resume a stale partial packet */
     s->bbm_hdr_n = 0;
     ppc_mac_gpu_cp_drop_carry(s);
     s->regs.regs_3d[R200_3D_IDX(0x3230)] = 0xFFFFFFFFu;  /* DEPTHCLEARVALUE */
@@ -13575,22 +13394,10 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
      * assert at the one place that writes it) only holds for state this
      * emulator staged itself; migration input gets no such guarantee.
      */
-    if (s->ring_stage_len > ARRAY_SIZE(s->ring_stage_dw)) {
-        error_report("%s: corrupt snapshot: ring_stage_len %u "
-                     "exceeds capacity %zu",
-                     object_get_typename(OBJECT(s)), s->ring_stage_len,
-                     ARRAY_SIZE(s->ring_stage_dw));
+    if (!r300_cp_stage_valid(&s->cp)) {
+        error_report("%s: corrupt snapshot: ring_stage_len %u",
+                     object_get_typename(OBJECT(s)), s->cp.ring_stage_len);
         return -1;
-    }
-    if (s->ring_stage_len > 0) {
-        uint32_t packet_dw = r300_pm4_packet_dw(s->ring_stage_dw[0]);
-        if (s->ring_stage_len >= packet_dw) {
-            error_report("%s: corrupt snapshot: ring_stage_len %u "
-                         "is not shorter than its own header's packet "
-                         "length %u",
-                         object_get_typename(OBJECT(s)), s->ring_stage_len, packet_dw);
-            return -1;
-        }
     }
     /* The vertical blank timer is not in the stream; the enable bit is. */
     if (s->regs.gen_int_cntl & R200_CRTC_VBLANK_INT) {
@@ -13614,7 +13421,7 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
 static bool ppc_mac_gpu_ring_stage_needed(void *opaque)
 {
     PPCMacGPUState *s = opaque;
-    return s->ring_stage_len != 0;
+    return s->cp.ring_stage_len != 0;
 }
 
 static const VMStateDescription vmstate_ppc_mac_gpu_ring_stage = {
@@ -13623,9 +13430,9 @@ static const VMStateDescription vmstate_ppc_mac_gpu_ring_stage = {
     .minimum_version_id = 1,
     .needed = ppc_mac_gpu_ring_stage_needed,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32(ring_stage_len, PPCMacGPUState),
-        VMSTATE_BUFFER_UNSAFE(ring_stage_dw, PPCMacGPUState, 1,
-                              sizeof(((PPCMacGPUState *)0)->ring_stage_dw)),
+        VMSTATE_UINT32(cp.ring_stage_len, PPCMacGPUState),
+        VMSTATE_BUFFER_UNSAFE(cp.ring_stage_dw, PPCMacGPUState, 1,
+                              sizeof(((PPCMacGPUState *)0)->cp.ring_stage_dw)),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -13661,8 +13468,8 @@ static bool ppc_mac_gpu_ib_carry_needed(void *opaque)
 {
     PPCMacGPUState *s = opaque;
 
-    for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
-        if (s->ib_carry_len[k]) {
+    for (unsigned k = 0; k < R300_CP_IB_STREAMS; k++) {
+        if (s->cp.ib_carry_len[k]) {
             return true;
         }
     }
@@ -13673,13 +13480,10 @@ static int ppc_mac_gpu_ib_carry_post_load(void *opaque, int version_id)
 {
     PPCMacGPUState *s = opaque;
 
-    for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
-        if (s->ib_carry_len[k] >= PPC_MAC_GPU_PACKET_DW) {
-            error_report("%s: corrupt snapshot: ib_carry_len %u",
-                         object_get_typename(OBJECT(s)),
-                         s->ib_carry_len[k]);
-            return -1;
-        }
+    if (!r300_cp_carry_valid(&s->cp)) {
+        error_report("%s: corrupt snapshot: ib_carry_len",
+                     object_get_typename(OBJECT(s)));
+        return -1;
     }
     return 0;
 }
@@ -13691,13 +13495,13 @@ static const VMStateDescription vmstate_ppc_mac_gpu_ib_carry = {
     .needed = ppc_mac_gpu_ib_carry_needed,
     .post_load = ppc_mac_gpu_ib_carry_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32_ARRAY(ib_carry_len, PPCMacGPUState,
-                             PPC_MAC_GPU_IB_STREAMS),
-        VMSTATE_UINT32_ARRAY(ib_carry_end, PPCMacGPUState,
-                             PPC_MAC_GPU_IB_STREAMS),
-        VMSTATE_UINT32_2DARRAY(ib_carry_dw, PPCMacGPUState,
-                               PPC_MAC_GPU_IB_STREAMS,
-                               PPC_MAC_GPU_PACKET_DW),
+        VMSTATE_UINT32_ARRAY(cp.ib_carry_len, PPCMacGPUState,
+                             R300_CP_IB_STREAMS),
+        VMSTATE_UINT32_ARRAY(cp.ib_carry_end, PPCMacGPUState,
+                             R300_CP_IB_STREAMS),
+        VMSTATE_UINT32_2DARRAY(cp.ib_carry_dw, PPCMacGPUState,
+                               R300_CP_IB_STREAMS,
+                               R300_CP_PACKET_DW),
         VMSTATE_END_OF_LIST()
     }
 };

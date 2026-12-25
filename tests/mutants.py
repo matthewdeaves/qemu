@@ -32,13 +32,14 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 R300 = os.path.join(ROOT, 'hw/display/r300')
-SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c']
+SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c',
+           'r300_cp.c']
 # Each program runs once per mutant.  test_cache fills the shader cache twice
 # over, so the programs are built with a small one.
 TESTS = ['test_pvs', 'test_us', 'test_pm4_framing', 'test_us_alu',
          'test_pvs_ref', 'test_state_ports', 'test_draw', 'test_features',
          'test_upload', 'test_clear', 'test_vs_build', 'test_writeback',
-         'test_panther_resolve', 'test_limits', 'test_cache']
+         'test_panther_resolve', 'test_limits', 'test_cache', 'test_cp_walk']
 # What a program is there to test; the other sources are linked without
 # mutants, which spares running those it would never reach.  Not listed: all.
 TESTS_OF = {
@@ -47,6 +48,7 @@ TESTS_OF = {
     'test_us': ['r300_us.c', 'r300_state.c'],
     'test_us_alu': ['r300_us.c', 'r300_state.c'],
     'test_pm4_framing': [],
+    'test_cp_walk': ['r300_cp.c'],
 }
 # Tests of plain C that lives in headers, one source file each
 HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c',
