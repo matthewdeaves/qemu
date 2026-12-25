@@ -224,7 +224,8 @@ tests/r300/run.sh                       # after a build: portable tests, then th
 make check                              # QEMU's own, with the branch's unit and qtests
 python3 tests/ppc-vmx/run.py --diff build/qemu-system-ppc   # needs clang, lld, llvm
 python3 tests/ppc-fp/run.py build/qemu-system-ppc           # the same
-tests/lint-changed.py --tidy build                          # checkpatch and clang-tidy, our lines only
+tests/lint-changed.py --tidy build --analyze                # checkpatch, clang-tidy,
+                                                            # cppcheck, shellcheck: our lines
 python3 tests/mutants.py                                     # mutation score of the plain C; needs clang-19, mull
 ```
 

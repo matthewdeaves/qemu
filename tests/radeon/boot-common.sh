@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
+# shellcheck shell=sh
+# shellcheck disable=SC2154  # qemu, fw, disk and out are the caller's
 # Shared by metal-boot.sh and quake-bench.sh; sourced, not run.  The caller
 # sets $qemu (the folder scripts/radeon-package.sh makes), $fw (roms/radeon of
 # QemuMac), $disk and $out.  The disk is opened read only: the guest writes to

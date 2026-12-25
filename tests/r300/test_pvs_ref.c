@@ -511,7 +511,7 @@ static bool near(float x, float y)
  */
 static void translation(void)
 {
-    static Msl m;
+    Msl m = { 0 };
     int run = 0;
 
     for (int n = 0; n < 4000; n++) {

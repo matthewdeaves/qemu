@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * A multisampled depth buffer keeps to r300_msaa_size: heights that are not
  * whole 8-row bands, widths that are not whole micro tiles, and sample

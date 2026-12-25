@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""checkpatch and, with a build folder, clang-tidy, on this fork's own lines.
+"""checkpatch and, when asked, other analysers, on this fork's own lines.
 
-usage: tests/lint-changed.py [--tidy BUILDDIR] [base]
+usage: tests/lint-changed.py [--tidy BUILDDIR] [--analyze] [base]
+
+--tidy adds clang-tidy, --analyze adds cppcheck (C) and shellcheck (shell).
 
 base defaults to the QEMU release the branch is on.  Only findings on lines
 whose last commit is this project's are reported, so code as it was taken over
@@ -21,7 +23,7 @@ import sys
 RELEASE = '88504569ca0b'  # v11.2.0, the release the branch is on
 AUTHOR = 'Deaves'
 TAKEN_OVER = 'docs/radeon/taken-over.txt'
-# checkpatch findings that are kept: files, what it says, why.
+# Findings that are kept: files, what the tool says, why.
 EXCUSED = (
     (r'r300_metal_cache\.h', r"before open square bracket|arch",
      'Objective-C, which checkpatch reads as C'),
@@ -31,6 +33,10 @@ EXCUSED = (
      'an X-macro that makes the constants of an enum: each ends in a comma'),
     (r'tests/ppc-(fp|vmx)/.*\.(c|S|ld)', r'.',
      'guest programs: assembler lists and macros that expand to case labels'),
+    (r'r300_pvs\.c', r'CastIntegerToAddressAtReturn',
+     'the return value is a row of a table of float[4]; cppcheck misreads it'),
+    (r'tests/', r'assertWithSideEffect',
+     'tests keep their assertions: QEMU refuses to build with NDEBUG'),
 )
 
 
@@ -84,11 +90,39 @@ def tidy(diff, build):
             yield path, int(hit[2]), hit[3]
 
 
+def analyze(paths):
+    """cppcheck and shellcheck over whole files; main() keeps our lines."""
+    for tool in ('cppcheck', 'shellcheck'):
+        if not shutil.which(tool):
+            sys.exit(f'{tool} is not installed')
+    runs = (
+        (('cppcheck', '--quiet', '--enable=warning,portability', '--std=c11',
+          '--template={file}:{line}: {message} [{id}]',
+          '--suppress=missingIncludeSystem', '--suppress=missingInclude',
+          '--suppress=unknownMacro', '--suppress=syntaxError'),
+         [p for p in paths if p.endswith('.c')]),
+        (('shellcheck', '--format=gcc', '-x', '--source-path=SCRIPTDIR'),
+         [p for p in paths if p.endswith('.sh')]),
+    )
+    for command, files in runs:
+        if not files:
+            continue
+        r = subprocess.run(command + tuple(files), text=True,
+                           capture_output=True)
+        for hit in re.finditer(r'^([^:\n]+):(\d+):(?:\d+:)? (.*)$',
+                               r.stdout + r.stderr, re.M):
+            if hit[1] in files:     # not cppcheck's notes on no file
+                yield hit[1], int(hit[2]), hit[3]
+
+
 def main():
     args = sys.argv[1:]
     build = None
     if args[:1] == ['--tidy']:
         build, args = args[1], args[2:]
+    analysers = args[:1] == ['--analyze']
+    if analysers:
+        args = args[1:]
     base = args[0] if args else RELEASE
     ours = set(git('rev-list', '--no-merges', f'--author={AUTHOR}',
                    f'{RELEASE}..HEAD').split())
@@ -96,9 +130,7 @@ def main():
     with open(TAKEN_OVER) as f:
         taken = {line.strip() for line in f
                  if line.strip()[:1] not in ('', '#')}
-    found = [hit for hit in checkpatch(diff) if hit[0] not in taken and
-             not any(re.search(path, hit[0]) and re.search(what, hit[2])
-                     for path, what, _ in EXCUSED)]
+    found = [hit for hit in checkpatch(diff) if hit[0] not in taken]
     if build:
         with open(f'{build}/compile_commands.json') as f:
             built = {os.path.realpath(os.path.join(c['directory'], c['file']))
@@ -108,6 +140,12 @@ def main():
                    if p.endswith('.c') and os.path.realpath(p) in built]
         if sources:
             found += tidy(git('diff', f'{base}...HEAD', '--', *sources), build)
+    if analysers:
+        found += analyze(git('diff', '--name-only', '--diff-filter=d',
+                             f'{base}...HEAD').split())
+    found = [hit for hit in found
+             if not any(re.search(path, hit[0]) and re.search(what, hit[2])
+                        for path, what, _ in EXCUSED)]
     lines = {}
     bad = 0
     for path, number, message in found:

@@ -11,7 +11,7 @@
 # if there is one) and shuts down.  bench.conf beside it may set the variables
 # below.
 
-B=`dirname "$0"`
+B=$(dirname "$0")
 W="$HOME/bench"
 MODES="640x480 1024x768"
 RUNS=3
@@ -21,6 +21,7 @@ SETTLE=60               # seconds to let the desktop come to rest
 LIMIT=1800              # seconds one run may take
 SOFTWARE=no             # yes: also without a 3D card
 SHUTDOWN=yes
+# shellcheck source=/dev/null
 [ -f "$B/bench.conf" ] && . "$B/bench.conf"
 
 OUT="$W/results.txt"
@@ -33,10 +34,10 @@ now() {
 }
 
 say() {
-    line="`now` $*"
+    line="$(now) $*"
     echo "$line" >> "$OUT"
     for tty in /dev/cu.modem /dev/cu.printer; do
-        [ -w $tty ] && printf '%s\r\n' "$line" > $tty
+        [ -w "$tty" ] && printf '%s\r\n' "$line" > "$tty"
     done
 }
 
@@ -50,20 +51,22 @@ finish() {
 
 say "start modes=$MODES runs=$RUNS"
 defaults -currentHost write com.apple.screensaver idleTime 0
-sleep $SETTLE
+sleep "$SETTLE"
 
-ditto "$B/Quakespasm" "$W/Quakespasm" && ditto "$B/Quake2" "$W/Quake2" ||
+if ! ditto "$B/Quakespasm" "$W/Quakespasm" ||
+    ! ditto "$B/Quake2" "$W/Quake2"; then
     finish "cannot copy the games"
+fi
 rm -f "$W/Quakespasm/id1/config.cfg" "$W/Quakespasm/qconsole.log"
 say "copied"
 
 # stop PID: ask first, so that SDL gives the screen back
 stop() {
-    kill $1 2>/dev/null
+    kill "$1" 2>/dev/null
     waited=0
-    while kill -0 $1 2>/dev/null; do
+    while kill -0 "$1" 2>/dev/null; do
         waited=$((waited + 1))
-        [ $waited -gt 10 ] && kill -9 $1 2>/dev/null
+        [ $waited -gt 10 ] && kill -9 "$1" 2>/dev/null
         sleep 1
     done
 }
@@ -71,23 +74,23 @@ stop() {
 # watch NAME PID LOG: wait for the timedemo's last line, then stop the game
 watch() {
     say "begin $1"
-    start=`now`
+    start=$(now)
     t=0
     result=
     while [ $t -lt $LIMIT ]; do
         sleep 2
         t=$((t + 2))
-        result=`grep 'frames.*seconds.*fps' "$3" 2>/dev/null | tail -1`
+        result=$(grep 'frames.*seconds.*fps' "$3" 2>/dev/null | tail -1)
         [ -n "$result" ] && break
-        kill -0 $2 2>/dev/null || break
+        kill -0 "$2" 2>/dev/null || break
     done
-    end=`now`
+    end=$(now)
     say "stop $1"
-    stop $2
-    wait $2 2>/dev/null
+    stop "$2"
+    wait "$2" 2>/dev/null
     cp "$3" "$W/logs/$1.log" 2>/dev/null
-    renderer=`grep 'GL_RENDERER' "$3" 2>/dev/null | head -1`
-    wall=`perl -e "printf '%.1f', $end - $start"`
+    renderer=$(grep 'GL_RENDERER' "$3" 2>/dev/null | head -1)
+    wall=$(perl -e "printf '%.1f', $end - $start")
     say "run $1 wall=$wall ${result:-NO RESULT} | ${renderer:-NO GL_RENDERER}"
     case "$renderer" in
     *[Ss]oftware*|*Generic*|'')
@@ -100,9 +103,9 @@ q1() {
     rm -f qconsole.log id1/config.cfg
     ./Quakespasm.app/Contents/MacOS/quakespasm -nolauncher -basedir . \
         -nosound -condebug -fullscreen -noarchautoexec \
-        +vid_width ${1%x*} +vid_height ${1#*x} +vid_vsync 0 \
-        +timedemo $2 > /dev/null 2>&1 &
-    watch q1-$1-$2-$3 $! "$W/Quakespasm/qconsole.log"
+        +vid_width "${1%x*}" +vid_height "${1#*x}" +vid_vsync 0 \
+        +timedemo "$2" > /dev/null 2>&1 &
+    watch "q1-$1-$2-$3" $! "$W/Quakespasm/qconsole.log"
 }
 
 q2() {
@@ -110,18 +113,18 @@ q2() {
     rm -rf "$HOME/.yq2"
     ./Quake2.app/Contents/MacOS/quake2 -nolauncher -nomachineoverlay \
         +set vid_fullscreen 1 +set vid_desktopfullscreen 0 +set vid_gamma 1 \
-        +set gl_mode -1 +set gl_customwidth ${1%x*} \
-        +set gl_customheight ${1#*x} +set gl_swapinterval 0 \
+        +set gl_mode -1 +set gl_customwidth "${1%x*}" \
+        +set gl_customheight "${1#*x}" +set gl_swapinterval 0 \
         +set s_initsound 0 +set logfile 2 +set timedemo 1 \
-        +demomap $2 > /dev/null 2>&1 &
-    watch q2-$1-$2-$3 $! "$HOME/.yq2/baseq2/qconsole.log"
+        +demomap "$2" > /dev/null 2>&1 &
+    watch "q2-$1-$2-$3" $! "$HOME/.yq2/baseq2/qconsole.log"
 }
 
 for mode in $MODES; do
     for demo in $Q1DEMOS; do
         n=1
         while [ $n -le $RUNS ]; do
-            q1 $mode $demo $n
+            q1 "$mode" "$demo" $n
             sleep 5
             n=$((n + 1))
         done
@@ -129,10 +132,10 @@ for mode in $MODES; do
     for demo in $Q2DEMOS; do
         n=1
         while [ $n -le $RUNS ]; do
-            q2 $mode $demo $n
+            q2 "$mode" "$demo" $n
             sleep 5
             n=$((n + 1))
         done
     done
 done
-finish done
+finish "done"

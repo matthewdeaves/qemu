@@ -643,7 +643,7 @@ static void instructions(void)
     for (int n = 0; n < 2000; n++) {
         uint32_t w[4] = { rnd(), rnd(), rnd(), rnd() };
         const char *err;
-        Regs got, want;
+        Regs got, want = { 0 };
 
         /* every op and every select of the first operand in turn */
         w[1] = (w[1] & ~(31u | 15u << 23)) | n % 32 | (n / 32 % 16) << 23;
