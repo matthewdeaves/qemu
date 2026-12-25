@@ -95,7 +95,9 @@ class Monitor:
 
     def words(self, addr, n):
         out = self.cmd(f'xp /{n}wx {addr:#x}')
-        return [int(x, 16) for x in re.findall(r'0x([0-9a-f]{8})(?!:)', out)][:n]
+        # only what follows a line's address: the echo of the command has one too
+        data = ' '.join(l.split(':', 1)[1] for l in out.splitlines() if ':' in l)
+        return [int(x, 16) for x in re.findall(r'0x([0-9a-f]{8})', data)][:n]
 
 
 def wait_for(mon, done, magic, beat, silence=60):
