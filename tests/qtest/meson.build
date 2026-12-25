@@ -515,6 +515,8 @@ foreach dir : target_dirs
   endif
 
   qtest_env.set('PYTHON', python.full_path())
+  # ppc-mac-gpu-cp-test reads a register dump beside tests/r300
+  qtest_env.set('G_TEST_SRCDIR', meson.current_source_dir())
 
   foreach test : target_qtests
     # Executables are shared across targets, declare them only the first time we
