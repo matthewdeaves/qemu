@@ -36,14 +36,20 @@ boot_start() {
     boot="$boot"' " 109-A06501-00" encode-string " ATY,Card#" property'
     boot="$boot"' " 1.88" encode-string " ATY,Fcode" property'
     boot="$boot"' device-end then init-program go'
+    if [ "${CARD:-radeon}" = plain ]; then      # to try the scripts anywhere
+        set -- -vga std "$@"
+    else
+        set -- -vga none \
+            -device "loader,addr=0x4000000,file=$fw/ppc-ndrvloader" \
+            -prom-env "boot-command=$boot" \
+            -global uni-north-pci.agp-capable=on \
+            -device ati-radeon-9700,addr=0e.0,vgamem_mb=128,romfile= "$@"
+    fi
 
     # PPCGPU_RATE logs the card's rates; see hw/display/ppc_mac_gpu.c
     PPCGPU_RATE=${PPCGPU_RATE:-1} nice -n 15 "$qemu/bin/qemu-system-ppc" \
         -L "$fw" -L "$qemu/share/qemu" -M mac99,via=pmu -cpu 7400_v2.9 -m 768 \
-        -g 1024x768x32 -vga none \
-        -device "loader,addr=0x4000000,file=$fw/ppc-ndrvloader" \
-        -prom-env "boot-command=$boot" -global uni-north-pci.agp-capable=on \
-        -device ati-radeon-9700,addr=0e.0,vgamem_mb=128,romfile= \
+        -g 1024x768x32 \
         -audiodev none,id=a0 -global screamer.audiodev=a0 -nic none \
         -device usb-tablet \
         -monitor "unix:$tmp/mon,server=on,wait=off" \
