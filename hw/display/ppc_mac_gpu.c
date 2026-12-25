@@ -8118,14 +8118,13 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
              * 0x9B for a strip, then 0x1B for the body and the rest), so
              * without it the body never reaches the compositor's buffer.
              */
-            static uint32_t bbm_hdr[6], bbm_hdr_n;
             uint32_t bbm_cont[256];
-            if (opcode == 0x1b && bbm_hdr_n && body_dw >= 3 &&
-                bbm_hdr_n + body_dw <= ARRAY_SIZE(bbm_cont)) {
-                memcpy(bbm_cont, bbm_hdr, bbm_hdr_n * 4);
-                memcpy(bbm_cont + bbm_hdr_n, d, body_dw * 4);
+            if (opcode == 0x1b && s->bbm_hdr_n && body_dw >= 3 &&
+                s->bbm_hdr_n + body_dw <= ARRAY_SIZE(bbm_cont)) {
+                memcpy(bbm_cont, s->bbm_hdr, s->bbm_hdr_n * 4);
+                memcpy(bbm_cont + s->bbm_hdr_n, d, body_dw * 4);
                 d = bbm_cont;
-                body_dw += bbm_hdr_n;
+                body_dw += s->bbm_hdr_n;
                 opcode = 0x9b;
             }
             if (opcode == 0x9b && body_dw >= 4) {
@@ -8174,9 +8173,9 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                     return i;
                 }
 
-                if (hdr_dw <= ARRAY_SIZE(bbm_hdr)) {
-                    memcpy(bbm_hdr, d, hdr_dw * 4);     /* for 0x1B */
-                    bbm_hdr_n = hdr_dw;
+                if (hdr_dw <= ARRAY_SIZE(s->bbm_hdr)) {
+                    memcpy(s->bbm_hdr, d, hdr_dw * 4);  /* for 0x1B */
+                    s->bbm_hdr_n = hdr_dw;
                 }
 
                 /* Need at least one complete (src, dst, size) triplet. */
@@ -12717,6 +12716,7 @@ static void ppc_mac_gpu_reset(DeviceState *dev)
     memset(&s->regs, 0, sizeof(s->regs));
     s->hwc_w = s->hwc_h = s->hwc_idx = 0;
     s->ring_stage_len = 0; /* qemu#1: don't resume a stale partial packet */
+    s->bbm_hdr_n = 0;
     ppc_mac_gpu_cp_drop_carry(s);
     s->regs.regs_3d[R200_3D_IDX(0x3230)] = 0xFFFFFFFFu;  /* DEPTHCLEARVALUE */
     s->hwc_visible = false;
@@ -13590,6 +13590,33 @@ static const VMStateDescription vmstate_ppc_mac_gpu_ring_stage = {
     }
 };
 
+static bool ppc_mac_gpu_bbm_hdr_needed(void *opaque)
+{
+    PPCMacGPUState *s = opaque;
+
+    return s->bbm_hdr_n != 0;
+}
+
+static int ppc_mac_gpu_bbm_hdr_post_load(void *opaque, int version_id)
+{
+    PPCMacGPUState *s = opaque;
+
+    return s->bbm_hdr_n <= ARRAY_SIZE(s->bbm_hdr) ? 0 : -EINVAL;
+}
+
+static const VMStateDescription vmstate_ppc_mac_gpu_bbm_hdr = {
+    .name = "ppc-mac-gpu/bbm_hdr",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ppc_mac_gpu_bbm_hdr_needed,
+    .post_load = ppc_mac_gpu_bbm_hdr_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(bbm_hdr, PPCMacGPUState, PPC_MAC_GPU_BBM_HDR_DW),
+        VMSTATE_UINT32(bbm_hdr_n, PPCMacGPUState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool ppc_mac_gpu_ib_carry_needed(void *opaque)
 {
     PPCMacGPUState *s = opaque;
@@ -13762,6 +13789,7 @@ static const VMStateDescription vmstate_ppc_mac_gpu = {
         &vmstate_ppc_mac_gpu_ring_stage,
         &vmstate_ppc_mac_gpu_ib_carry,
         &vmstate_ppc_mac_gpu_r300,
+        &vmstate_ppc_mac_gpu_bbm_hdr,
         NULL
     }
 };

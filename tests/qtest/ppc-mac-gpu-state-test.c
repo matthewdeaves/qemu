@@ -1,6 +1,6 @@
 /*
- * QTest: what a machine reset clears and a migration carries, for the 3D
- * state of the ati-radeon-9700 and the AGP GART base of the host bridge.
+ * QTest: what a machine reset clears and a migration carries, for the 2D and
+ * 3D state of the ati-radeon-9700 and the AGP registers of the host bridge.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  */
@@ -157,6 +157,129 @@ static void test_gart_migrate(void)
     unlink(path);
 }
 
+/*
+ * BITBLT_MULTI: the form with a header copies one rectangle, the header-less
+ * one that follows copies the next with the same pitches and offsets.
+ */
+#define CP_IB_BASE      0x0738
+#define CP_IB_BUFSZ     0x073c
+#define IB_AT           0x1000u
+#define BLT_SRC         0x10000u
+#define BLT_DST         0x20000u
+#define BLT_PITCH       256             /* bytes */
+#define PITCH_OFFSET(o) ((uint32_t)(BLT_PITCH >> 6) << 22 | (o) >> 10)
+/* source and destination pitch/offset in the packet, 32 bpp, copy */
+#define BLT_GMC         (3u | 6u << 8 | 0xccu << 16)
+#define XY(x, y)        ((uint32_t)(x) << 16 | (y))
+#define PACKET3(op, n)  (0xc0000000u | ((n) - 1) << 16 | (op) << 8)
+
+static void submit_ib(QTestState *qts, const uint32_t *dw, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        qtest_writel(qts, VRAM_BASE + IB_AT + i * 4, dw[i]);
+    }
+    reg_write(qts, CP_IB_BASE, IB_AT);
+    reg_write(qts, CP_IB_BUFSZ, n);
+}
+
+static void blit_with_header(QTestState *qts)
+{
+    const uint32_t ib[] = {
+        PACKET3(0x9b, 6), BLT_GMC,
+        PITCH_OFFSET(BLT_SRC), PITCH_OFFSET(BLT_DST),
+        XY(0, 0), XY(0, 0), XY(4, 1),
+    };
+
+    for (unsigned i = 0; i < 16; i++) {
+        qtest_writel(qts, VRAM_BASE + BLT_SRC + i * 4, PATTERN + i);
+        qtest_writel(qts, VRAM_BASE + BLT_DST + i * 4, 0);
+    }
+    submit_ib(qts, ib, ARRAY_SIZE(ib));
+    g_assert_cmphex(qtest_readl(qts, VRAM_BASE + BLT_DST), ==, PATTERN);
+}
+
+/* The pixel the header-less blit leaves at destination (8, 0). */
+static uint32_t blit_without_header(QTestState *qts)
+{
+    const uint32_t ib[] = { PACKET3(0x1b, 3), XY(4, 0), XY(8, 0), XY(4, 1) };
+
+    submit_ib(qts, ib, ARRAY_SIZE(ib));
+    return qtest_readl(qts, VRAM_BASE + BLT_DST + 8 * 4);
+}
+
+static void test_blit_header_migrate(void)
+{
+    g_autofree char *path = temp_file();
+    QTestState *qts = start_card();
+
+    blit_with_header(qts);
+    save_machine(qts, path);
+    qtest_quit(qts);
+    qts = load_machine(CARD_ARGS, path);
+    g_assert_nonnull(qts);
+    g_assert_cmphex(blit_without_header(qts), ==, PATTERN + 4);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+static void test_blit_header_reset(void)
+{
+    QTestState *qts = start_card();
+
+    blit_with_header(qts);
+    qtest_system_reset(qts);
+    map_card(qts);
+    qtest_writel(qts, VRAM_BASE + BLT_DST + 8 * 4, 0);
+    g_assert_cmphex(blit_without_header(qts), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * The AGP command register, on the bridge that has the AGP capability when it
+ * is asked for.  It sits on the other bus, again as device 11.
+ */
+#define AGP_CAP_ARGS    "-M mac99 -global uni-north-pci.agp-capable=on"
+#define AGP_COMMAND     (11 << 11 | 0x88)
+
+static uint32_t agp_command(QTestState *qts)
+{
+    le_writel(qts, UNIN_CFG_ADDR, 0x80000000u | AGP_COMMAND);
+    return le_readl(qts, UNIN_CFG_DATA);
+}
+
+static void set_agp_command(QTestState *qts, uint32_t val)
+{
+    le_writel(qts, UNIN_CFG_ADDR, 0x80000000u | AGP_COMMAND);
+    le_writel(qts, UNIN_CFG_DATA, val);
+}
+
+static void test_agp_command_reset(void)
+{
+    QTestState *qts = qtest_init(AGP_CAP_ARGS);
+
+    set_agp_command(qts, 0x1f000301);
+    g_assert_cmphex(agp_command(qts), ==, 0x1f000301);
+    qtest_system_reset(qts);
+    g_assert_cmphex(agp_command(qts), ==, 0);
+    qtest_quit(qts);
+}
+
+/* With no GART programmed, the command alone is worth carrying. */
+static void test_agp_command_migrate(void)
+{
+    g_autofree char *path = temp_file();
+    QTestState *qts = qtest_init(AGP_CAP_ARGS);
+
+    set_agp_command(qts, 0x1f000301);
+    save_machine(qts, path);
+    qtest_quit(qts);
+    qts = load_machine(AGP_CAP_ARGS, path);
+    g_assert_nonnull(qts);
+    g_assert_cmphex(agp_command(qts), ==, 0x1f000301);
+    qtest_quit(qts);
+    unlink(path);
+}
+
 /* The "trace" property takes the live switches and no other name. */
 static void test_trace(void)
 {
@@ -191,6 +314,14 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/state/vblank-migrate", test_vblank_migrate);
     qtest_add_func("ppc-mac-gpu/state/gart-reset", test_gart_reset);
     qtest_add_func("ppc-mac-gpu/state/gart-migrate", test_gart_migrate);
+    qtest_add_func("ppc-mac-gpu/state/blit-header-migrate",
+                   test_blit_header_migrate);
+    qtest_add_func("ppc-mac-gpu/state/blit-header-reset",
+                   test_blit_header_reset);
+    qtest_add_func("ppc-mac-gpu/state/agp-command-reset",
+                   test_agp_command_reset);
+    qtest_add_func("ppc-mac-gpu/state/agp-command-migrate",
+                   test_agp_command_migrate);
     qtest_add_func("ppc-mac-gpu/state/trace", test_trace);
     return g_test_run();
 }

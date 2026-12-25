@@ -50,6 +50,7 @@
  * registers follow immediately after it.
  */
 #define UNI_N_AGP_CAP_OFFSET   0x80
+#define UNI_N_CFG_AGP_COMMAND  (UNI_N_AGP_CAP_OFFSET + 8)
 #define UNI_N_CFG_AGP_BASE     0x90
 #define UNI_N_CFG_GART_CTRL    0x94
 #define UNI_N_CFG_INTERNAL_STATUS 0x98
@@ -73,7 +74,7 @@ static void unin_add_agp_capability(PCIDevice *d, Error **errp)
     d->config[cap + 2] = 0x20;                      /* AGP revision 2.0 */
     /* Status: RQ depth 0x1f, sideband addressing, 4x/2x/1x rates. */
     pci_set_long(d->config + cap + 4, 0x1f000207);
-    pci_set_long(d->wmask + cap + 8, 0xffffffff);   /* AGP command */
+    pci_set_long(d->wmask + UNI_N_CFG_AGP_COMMAND, 0xffffffff);
     pci_set_long(d->wmask + UNI_N_CFG_GART_BASE, 0xffffffff);
     pci_set_long(d->wmask + UNI_N_CFG_AGP_BASE, 0xffffffff);
     pci_set_long(d->wmask + UNI_N_CFG_GART_CTRL, 0xffffffff);
@@ -416,7 +417,9 @@ static void unin_agp_bridge_reset(DeviceState *dev)
 {
     PCIDevice *d = PCI_DEVICE(dev);
 
-    memset(d->config + UNI_N_CFG_GART_BASE, 0, 12);
+    /* AGP command, GART base, AGP base and GART control, side by side */
+    memset(d->config + UNI_N_CFG_AGP_COMMAND, 0,
+           UNI_N_CFG_GART_CTRL + 4 - UNI_N_CFG_AGP_COMMAND);
     if (unin_gart_bridge == d) {
         unin_gart_bridge = NULL;
     }
@@ -426,9 +429,15 @@ static void unin_agp_bridge_reset(DeviceState *dev)
 static bool unin_agp_bridge_needed(void *opaque)
 {
     PCIDevice *d = opaque;
+    int reg;
 
-    /* A guest that never programmed the GART has nothing to carry over. */
-    return pci_get_long(d->config + UNI_N_CFG_GART_BASE) != 0;
+    /* A guest that never programmed AGP has nothing to carry over. */
+    for (reg = UNI_N_CFG_AGP_COMMAND; reg <= UNI_N_CFG_GART_CTRL; reg += 4) {
+        if (pci_get_long(d->config + reg)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static int unin_agp_bridge_post_load(void *opaque, int version_id)

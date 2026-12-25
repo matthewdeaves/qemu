@@ -648,6 +648,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(PPCMacGPUState, PPC_MAC_GPU)
 #define PPC_MAC_GPU_IB_STREAMS  4       /* as deep as buffers may nest */
 #define PPC_MAC_GPU_PACKET_DW   16385   /* the longest packet */
 
+#define PPC_MAC_GPU_BBM_HDR_DW 6
+
 struct PPCMacGPUState {
     /* Parent */
     PCIDevice pci;
@@ -868,6 +870,15 @@ struct PPCMacGPUState {
      */
     uint32_t ring_stage_dw[16384];
     uint32_t ring_stage_len;
+
+    /*
+     * The control word, pitch/offsets and clip of the last CNTL_BITBLT_MULTI,
+     * which the header-less BITBLT_MULTI (0x1B) takes over.  The window
+     * server relies on it from one buffer to the next, so it is state of the
+     * card: cleared by reset, carried by a snapshot.
+     */
+    uint32_t bbm_hdr[PPC_MAC_GPU_BBM_HDR_DW];
+    uint32_t bbm_hdr_n;
 
     /*
      * A driver cuts its command stream into buffers without regard to
