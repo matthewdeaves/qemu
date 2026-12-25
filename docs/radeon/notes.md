@@ -46,3 +46,12 @@ second fault in its component mapping.
 A clear covers the clear scissor, not the tallest draw seen: Quake III draws
 with a 769-row guard band over a 768-row depth buffer, and the extra row landed
 in the next texture.
+
+## Quake benchmark
+
+`tests/radeon/quake-bench.sh` runs Quake and Quake 2 timedemos with a package of
+this tree and a Mac OS X 10.4 disk of your own. That disk logs in by itself and
+a LaunchAgent in it runs `/Volumes/BENCH/bench.sh`, the script of a second disk
+(`tests/radeon/guest-bench.sh` with the games beside it). Neither disk is in
+this repository. The guest's clock may run slow, and `timedemo` counts guest
+time, so `results.txt` carries the host's time before each line.

@@ -11,7 +11,8 @@ log=$1.log
 mkdir -p "$out/bin" "$out/share"
 cp build/qemu-system-ppc build/qemu-img "$out/bin/"
 cp -R pc-bios "$out/share/qemu"
-cp COPYING LICENSE tests/radeon/metal-boot.sh "$out/"
+cp COPYING LICENSE tests/radeon/boot-common.sh tests/radeon/metal-boot.sh \
+    tests/radeon/quake-bench.sh tests/radeon/guest-bench.sh "$out/"
 {
     echo "Source: https://github.com/matthewdeaves/qemu" \
         "commit $(git rev-parse HEAD)"
