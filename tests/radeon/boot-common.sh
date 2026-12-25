@@ -54,7 +54,8 @@ boot_start() {
     echo "monitor: $tmp/mon" > "$out/run.txt"
 
     # One line to the monitor for the whole run: a caller that hangs up in the
-    # middle of a slow picture leaves the monitor without an answer for the next.
+    # middle of a slow picture leaves the monitor without an answer for the
+    # next.
     n=0
     until [ -S "$tmp/mon" ]; do
         n=$((n + 1))
