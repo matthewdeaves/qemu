@@ -60,3 +60,26 @@ three runs of a demo and mode, A B A B. It is `host_fps`, the frames per second
 of the host's time, when the guest's lines come over a serial port. Mac OS X
 10.4 gave none here, so on macOS the script reads `~/bench` from the guest's
 overlay and the number is `guest_fps`, by the guest's own clock.
+
+## 256 MB in System Profiler
+
+Tiger's System Profiler says VRAM (Total) 256 MB for a 128 MB card. The guest's
+registry has `VRAM,totalsize` 128 MB and BAR0 (256 MB) is the same 128 MB
+twice, one aperture after the other. A likely cause, untested: the card's
+`HOST_PATH_CNTL` always reads with bit 23 set, which Linux names
+`HDP_APER_CNTL` and takes to mean that the CPU reaches twice `CONFIG_APER_SIZE`
+(here 2 x 128 MB). To try on a Mac with Metal: read the register without the
+forced bit (`hw/display/ppc_mac_gpu.c`).
+
+## Sound input
+
+Sound input is not implemented; its DMA channel is stopped as soon as the guest
+starts it, without transferring. The code carries an upstream note that this
+stop is there to keep Mac OS 9 from freezing, not how the hardware behaves.
+
+## The GART base of one Uni-North
+
+The Uni-North AGP GART base is found through two file-wide variables in
+`hw/pci-host/uninorth.c`, so it holds for one Uni-North machine per process.
+`mac99` is the only user and there is one of it; a handle passed to the card
+would change both devices and has not been needed.

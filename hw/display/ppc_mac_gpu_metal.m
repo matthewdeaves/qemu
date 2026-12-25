@@ -1057,6 +1057,16 @@ static void *metal_init(uint8_t *vram_ptr, uint64_t vram_size)
             g_free(st);
             return NULL;
         }
+        /* Apple GPUs only, as ppc_mac_gpu_metal_alloc_vram() explains. */
+        if (![st->device supportsFamily:MTLGPUFamilyApple1]) {
+            qemu_log("ppc-mac-gpu-metal: %s is not an Apple GPU\n",
+                     [[st->device name] UTF8String]);
+            if (device_owned) {
+                [st->device release];
+            }
+            g_free(st);
+            return NULL;
+        }
 
         /* Create command queue */
         st->commandQueue = [st->device newCommandQueue];

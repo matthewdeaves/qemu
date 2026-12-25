@@ -7,13 +7,13 @@ unmodified; its 3D engine is translated to Metal on the host.
 
 | Host | What you get |
 |---|---|
-| macOS with Metal (developed on Apple Silicon) | Everything, 3D included |
-| Linux, or macOS without Metal | The card with no 3D. Mac OS 9 runs; **Mac OS X does not reach the desktop with the card** (use `-vga std` instead). Sound and the PowerPC changes work. |
+| macOS on Apple Silicon | Everything, 3D included |
+| Linux, or an Intel Mac | The card with no 3D. Mac OS 9 runs; **Mac OS X does not reach the desktop with the card** (use `-vga std` instead). Sound and the PowerPC changes work. |
 
-| Guest | With the card, Metal | With the card, Linux | Standard VGA |
+| Guest | With the card, Apple Silicon | With the card, Linux | Standard VGA |
 |---|---|---|---|
 | Mac OS 9.2 | desktop; 3D not tried | desktop | desktop |
-| Mac OS X 10.3.0 Panther | desktop, Chess | not tried | not tried |
+| Mac OS X 10.3.0 Panther ([needs a step](#panther-guests)) | desktop, Chess | not tried | not tried |
 | Mac OS X 10.4.11 Tiger | desktop, Quartz Extreme, Core Image, OpenGL games, Chess in 3D | stops at the grey start-up screen | desktop |
 
 The cocoa window has not been tried by hand.  Leopard has not been tried. The `m68k` target (`q800`) has no change of its own;
@@ -30,7 +30,12 @@ make -j"$(nproc)"          # macOS: PATH=/usr/bin:$PATH make -j"$(sysctl -n hw.n
 
 Linux needs the usual QEMU build packages (on Ubuntu: `build-essential git
 python3-venv ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev
-libsdl2-dev`). On a Mac, keep Apple's tools first in `PATH`.
+libsdl2-dev`). A Mac needs Apple's command line tools (`xcode-select
+--install`), kept first in `PATH`, and from [Homebrew](https://brew.sh):
+
+```bash
+brew install libffi gettext glib pkg-config pixman ninja meson sdl2 libslirp
+```
 
 [QemuMac](https://github.com/matthewdeaves/QemuMac) does all of this and the
 command line below: `./qemumac install --method radeon --location local`
@@ -39,10 +44,13 @@ command line below: `./qemumac install --method radeon --location local`
 ## Run by hand
 
 The card needs three firmware files that are not in this repository:
-`openbios-ppc` (patched to know the card), `ppc-ndrvloader` and `qemu_vga.ndrv`.
+`openbios-ppc` (patched to know the card), `ppc-ndrvloader` and `qemu_vga.ndrv`
+(an NDRV is a Mac OS driver that the firmware hands to the guest).
 They are free software, with their sources and checksums, in
 [QemuMac's roms/radeon](https://github.com/matthewdeaves/QemuMac/tree/main/roms/radeon).
-Then, with `FW` naming that folder and `disk.qcow2` your own installed system
+Only that OpenBIOS knows the card: with another the screen stays black and QEMU
+says so. `-L` puts the folder first on the firmware search path. Panther needs
+[one more step](#panther-guests). Then, with `FW` naming that folder and `disk.qcow2` your own installed system
 (or add `-drive file=install.iso,format=raw,if=none,id=cd0,media=cdrom
 -device ide-cd,bus=ide.0,unit=1,drive=cd0,bootindex=0` to install one):
 
@@ -80,6 +88,9 @@ Without the card, on any host: replace the lines from `-vga none` to
 
 ### Properties
 
+`-device help` also lists `ppc-mac-gpu`, the Radeon 9200 (RV280) model the
+9700 is built on. It is not supported; use `ati-radeon-9700`.
+
 | Property | Default | Meaning |
 |---|---|---|
 | `ati-radeon-9700,vgamem_mb=N` | 128 | Video memory: a power of two, 8 to 256. The host allocates 16 MB more, which the guest cannot reach, for render targets placed in AGP memory |
@@ -93,6 +104,29 @@ With Metal the compiled pipelines are kept in
 `~/Library/Caches/QemuMac-radeon9700/pipelines`, at most 256 MB: past that the
 ones unused longest are removed. The folder can be deleted at any time.
 
+### Panther guests
+
+Mac OS X 10.3.0 uses its existing ATI driver with the card. Its driver also
+needs the firmware to describe the full PCI memory window: the OpenBIOS above
+advertises only 256 MB, while the bridge implements 1 GB, so with a 128 MB card
+the register BAR falls outside and Panther cannot map it. Put this Forth before
+the card's own properties in `boot-command`, to advertise
+`0x80000000`-`0xbfffffff`:
+
+```forth
+" /pci@f2000000" find-device
+h# 01000000 encode-int h# 0 encode-int encode+
+h# 0 encode-int encode+ h# f2000000 encode-int encode+
+h# 0 encode-int encode+ h# 00800000 encode-int encode+
+h# 02000000 encode-int encode+ h# 0 encode-int encode+
+h# 80000000 encode-int encode+ h# 80000000 encode-int encode+
+h# 0 encode-int encode+ h# 40000000 encode-int encode+
+" ranges" property device-end
+```
+
+Join the lines with spaces when passing the command through `-prom-env`. It is a
+firmware setting; it does not change the guest's disk.
+
 ## What changes for a machine without the card
 
 The branch also changes things every PowerPC guest sees:
@@ -101,15 +135,17 @@ The branch also changes things every PowerPC guest sees:
   backend; with none (`-nodefaults`) QEMU warns and is silent.
 - **Every `mac99` has a 1 GB PCI memory window** on the Uni-North bridge, and
   OpenPIC and bridge reset fixes.
-- **BATs and segment registers are cleared on CPU reset**, and a BAT change on the
-  hash MMU flushes the whole TLB.
+- **BATs (the CPU's block address translation registers) and segment registers
+  are cleared on CPU reset**, and a BAT change on the hash MMU flushes the whole
+  TLB.
 - **Faster PowerPC code**: fadd, fmul, fmadd and their kin on the host's FPU when
-  that gives the same result and the same FPSCR (FI is computed only when the
+  that gives the same result and the same FPSCR, the floating-point status (FI is computed only when the
   guest reads it), `lmw`/`stmw` inline, `lfs`/`stfs` conversion inline, FPRF
   inline, and on Arm hosts AltiVec on NEON. `PPCMAC_STRICT_FP=1` and
   `PPCMAC_VMX_HOST=0` switch the host paths off.
-- **Cocoa**: the window opens at the guest's size; shutting a guest down does not
-  crash.
+- **Cocoa**: a new guest mode gets a window of the guest's size until you size
+  the window yourself, after which your size is kept; shutting a guest down does
+  not crash.
 
 ## Known problems
 
@@ -117,22 +153,23 @@ The branch also changes things every PowerPC guest sees:
 |---|---|
 | Mac OS X with the card and no Metal (every Linux host) stops at the grey start-up screen. Tiger's log goes quiet after a few thousand draws with the software renderer, which draws only textured quads; it was the same before the latest device fixes, and the cause is not known. | Use `-vga std` |
 | The command ring or an indirect buffer can be lost, after which a game freezes (seen with long 3D sessions). QEMU prints `IB lost diag` or `RING lost diag`. | Restart the guest; see [the notes](docs/radeon/notes.md) |
-| Tiger's System Profiler says VRAM (Total) 256 MB for a 128 MB card. The guest's registry has `VRAM,totalsize` 128 MB and BAR0 (256 MB) is the same 128 MB twice, one aperture after the other. A likely cause, untested: the card's `HOST_PATH_CNTL` always reads with bit 23 set, which Linux names `HDP_APER_CNTL` and takes to mean that the CPU reaches twice `CONFIG_APER_SIZE` (here 2 x 128 MB). To try on a Mac with Metal: read the register without the forced bit (`hw/display/ppc_mac_gpu.c`). | Nothing seen to go wrong with it |
+| Tiger's System Profiler says VRAM (Total) 256 MB for a 128 MB card | Nothing seen to go wrong with it; see [the notes](docs/radeon/notes.md) |
 | Mac OS 9's System Profiler calls the card "Built-in display card". | Cosmetic |
+| The card offers no 800x600 mode: its pitch must be 832 pixels, and windows come out wrong | Use another size, or `-vga std` |
 | Mac OS 9 starts at `-g`'s size and then changes to the size saved on its disk (standard VGA does the same). | Choose the size in the Monitors control panel |
 | Guest screenshots of 3D content come out wrong | Take the picture on the host |
 | Aleph One on Tiger falls back to software rendering with GLSL | Turn its shaders off |
-| Sound input is not implemented; its DMA channel is stopped as soon as the guest starts it, without transferring. The code carries an upstream note that this stop is there to keep Mac OS 9 from freezing, not how the hardware behaves | No recording in the guest |
-| The Uni-North AGP GART base is found through two file-wide variables in `hw/pci-host/uninorth.c`, so it holds for one Uni-North machine per process. `mac99` is the only user and there is one of it; a handle passed to the card would change both devices and has not been needed | Nothing |
+| Sound input is not implemented | No recording in the guest |
 | `savevm`/`loadvm` carries the card's registers and 3D state, not the host's textures and pipelines, and has been tested only by the qtests | Do not rely on it for a running 3D game |
 
 ## Debugging
 
 Environment variables, all off by default. Those marked in the last column can
 also be changed in a running machine from the monitor:
-`qom-set /machine/peripheral/gpu trace "PPCMAC_TEX_TRACE"` (give the card
-`id=gpu`). The table is `hw/display/ppc_mac_gpu_switches.h`; a test keeps this
-list equal to it.
+`qom-set /machine/peripheral/gpu trace PPCMAC_TEX_TRACE` (give the card
+`id=gpu`; no quotes round the name). A minus sign switches it off again:
+`qom-set /machine/peripheral/gpu trace -PPCMAC_TEX_TRACE`. The table is
+`hw/display/ppc_mac_gpu_switches.h`; a test keeps this list equal to it.
 
 | Name | Meaning | Not set | `trace` |
 |---|---|---|---|
@@ -218,8 +255,12 @@ before merging the branch:
 
 ## Sources and licence
 
-The additions are GPL-2.0-or-later, as their file headers say, within QEMU's
-GPL-2.0 ([COPYING](COPYING)). Commit authors are kept.
+QEMU as a whole is GPL-2.0 ([COPYING](COPYING)), and most of what is added is
+GPL-2.0-or-later, as its file headers say. The Screamer driver
+(`hw/audio/screamer.c`, `include/hw/audio/screamer.h`) and
+`hw/display/r300/r300_regnames.h` are MIT. Files that state no licence, some
+tests among them, fall under [LICENSE](LICENSE): GPL-2.0-or-later. Commit
+authors are kept.
 
 - The card and the AGP bridge changes:
   [linuxkid473/poweremu-qemu](https://github.com/linuxkid473/poweremu-qemu)
@@ -229,26 +270,3 @@ GPL-2.0 ([COPYING](COPYING)). Commit authors are kept.
 - Screamer: Mark Cave-Ayland's driver, from [UTM](https://github.com/utmapp/UTM)'s QEMU.
 - Register names in `hw/display/r300/r300_regnames.h` follow
   [Mesa](https://gitlab.freedesktop.org/mesa/mesa)'s r300 register file (MIT).
-
-## Panther guests
-
-Mac OS X 10.3.0 uses its existing ATI driver with the card. Its driver also
-needs the firmware to describe the full PCI memory window: the OpenBIOS above
-advertises only 256 MB, while the bridge implements 1 GB, so with a 128 MB card
-the register BAR falls outside and Panther cannot map it. Put this Forth before
-the card's own properties in `boot-command`, to advertise
-`0x80000000`-`0xbfffffff`:
-
-```forth
-" /pci@f2000000" find-device
-h# 01000000 encode-int h# 0 encode-int encode+
-h# 0 encode-int encode+ h# f2000000 encode-int encode+
-h# 0 encode-int encode+ h# 00800000 encode-int encode+
-h# 02000000 encode-int encode+ h# 0 encode-int encode+
-h# 80000000 encode-int encode+ h# 80000000 encode-int encode+
-h# 0 encode-int encode+ h# 40000000 encode-int encode+
-" ranges" property device-end
-```
-
-Join the lines with spaces when passing the command through `-prom-env`. It is a
-firmware setting; it does not change the guest's disk.

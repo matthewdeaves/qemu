@@ -45,6 +45,7 @@
 #include "qemu/datadir.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci-host/uninorth.h"
+#include "hw/core/boards.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
@@ -12882,6 +12883,33 @@ static void ppc_mac_gpu_rate(void *opaque)
               qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + 1000);
 }
 
+/*
+ * OpenBIOS makes a display node, and so a picture, only for the cards in the
+ * table it was built with.  A stock one has no entry for the 9700 and the
+ * screen stays black without a word; say which firmware is wanted.
+ */
+static void r300_check_firmware(void)
+{
+    static const uint8_t pci_id[] = { 0x10, 0x02, 0x4e, 0x44 };
+    const char *name = MACHINE(qdev_get_machine())->firmware ?: "openbios-ppc";
+    g_autofree char *path = qemu_find_file(QEMU_FILE_TYPE_BIOS, name);
+    g_autofree char *rom = NULL;
+    gsize len;
+
+    if (!path || !g_file_get_contents(path, &rom, &len, NULL)) {
+        return;     /* the machine reports a missing firmware itself */
+    }
+    for (gsize i = 0; i + sizeof(pci_id) <= len; i++) {
+        if (!memcmp(rom + i, pci_id, sizeof(pci_id))) {
+            return;
+        }
+    }
+    warn_report("ati-radeon-9700: %s has no display entry for this card, so "
+                "the screen stays black: put the folder with the patched "
+                "openbios-ppc first on the firmware search path with -L "
+                "(README.radeon-9700.md, \"Run by hand\")", path);
+}
+
 static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
 {
     ppcmac_switches_read();
@@ -12905,17 +12933,19 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
     s->vram_size = (uint64_t)s->vram_size_mb * MiB;
 
     if (s->vram_size < 8 * MiB) {
-        error_setg(errp, "ppc-mac-gpu: VRAM must be at least 8 MB");
+        error_setg(errp, "%s: VRAM must be at least 8 MB",
+                   object_get_typename(OBJECT(dev)));
         return;
     }
     if (s->vram_size > 256 * MiB) {
-        error_setg(errp, "ppc-mac-gpu: VRAM must be at most 256 MB");
+        error_setg(errp, "%s: VRAM must be at most 256 MB",
+                   object_get_typename(OBJECT(dev)));
         return;
     }
     if (!is_power_of_2(s->vram_size_mb)) {
         /* it becomes a PCI BAR, and those are powers of two */
-        error_setg(errp, "ppc-mac-gpu: vgamem_mb must be 8, 16, 32, 64, "
-                   "128 or 256");
+        error_setg(errp, "%s: vgamem_mb must be 8, 16, 32, 64, 128 or 256",
+                   object_get_typename(OBJECT(dev)));
         return;
     }
 
@@ -13174,11 +13204,11 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
         e[72] = 0x00; e[73] = 0x00; e[74] = 0x00;
         e[75] = 0xFC; /* Monitor name tag */
         e[76] = 0x00;
-        /* "QEMU RV280\n   " */
+        /* "QEMU RV280" or "QEMU R300", newline, padded */
         e[77] = 'Q'; e[78] = 'E'; e[79] = 'M'; e[80] = 'U';
-        e[81] = ' '; e[82] = 'R'; e[83] = 'V'; e[84] = '2';
-        e[85] = '8'; e[86] = '0'; e[87] = '\n'; e[88] = ' ';
+        e[81] = ' '; e[82] = 'R'; e[87] = '\n'; e[88] = ' ';
         e[89] = ' ';
+        memcpy(e + 83, s->r300 ? "300 " : "V280", 4);
 
         /* Descriptor #3: Monitor range limits */
         e[90] = 0x00; e[91] = 0x00; e[92] = 0x00;
@@ -13252,13 +13282,20 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
         {
             s->renderer = ppc_mac_gpu_renderer_sw();
             s->renderer_opaque = s->renderer->init(vram_ptr, s->vram_size);
-            qemu_log("ppc-mac-gpu: using software renderer (3D textured quad)\n");
             if (s->r300) {
-                warn_report("ati-radeon-9700: no Metal on this host, so no 3D: "
-                            "Mac OS X stops at the grey start-up screen with "
-                            "this card (see README.radeon-9700.md)");
+                warn_report("ati-radeon-9700: no Apple GPU with Metal on this "
+                            "host, so no 3D: Mac OS X stops at the grey "
+                            "start-up screen with this card "
+                            "(see README.radeon-9700.md)");
+            } else {
+                qemu_log("ppc-mac-gpu: using software renderer "
+                         "(3D textured quad)\n");
             }
         }
+    }
+
+    if (s->r300) {
+        r300_check_firmware();
     }
 
     if (s->r300) {
@@ -13517,7 +13554,8 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
      * bounds the registers enforce on a running guest.
      */
     if (s->hwc_w > 64 || s->hwc_h > 64 || s->hwc_idx > s->hwc_w * s->hwc_h) {
-        error_report("ppc-mac-gpu: corrupt snapshot: cursor %ux%u at %u",
+        error_report("%s: corrupt snapshot: cursor %ux%u at %u",
+                     object_get_typename(OBJECT(s)),
                      s->hwc_w, s->hwc_h, s->hwc_idx);
         return -1;
     }
@@ -13525,8 +13563,8 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
         s->regs.palette_index >= ARRAY_SIZE(s->regs.palette) ||
         s->regs.vga_dac_sub_index >= 3 ||
         s->regs.tcl_vec_comp >= 4) {
-        error_report("ppc-mac-gpu: corrupt snapshot: register index out of "
-                     "range");
+        error_report("%s: corrupt snapshot: register index out of "
+                     "range", object_get_typename(OBJECT(s)));
         return -1;
     }
     /*
@@ -13538,17 +13576,19 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
      * emulator staged itself; migration input gets no such guarantee.
      */
     if (s->ring_stage_len > ARRAY_SIZE(s->ring_stage_dw)) {
-        error_report("ppc-mac-gpu: corrupt snapshot: ring_stage_len %u "
-                     "exceeds capacity %zu", s->ring_stage_len,
+        error_report("%s: corrupt snapshot: ring_stage_len %u "
+                     "exceeds capacity %zu",
+                     object_get_typename(OBJECT(s)), s->ring_stage_len,
                      ARRAY_SIZE(s->ring_stage_dw));
         return -1;
     }
     if (s->ring_stage_len > 0) {
         uint32_t packet_dw = r300_pm4_packet_dw(s->ring_stage_dw[0]);
         if (s->ring_stage_len >= packet_dw) {
-            error_report("ppc-mac-gpu: corrupt snapshot: ring_stage_len %u "
+            error_report("%s: corrupt snapshot: ring_stage_len %u "
                          "is not shorter than its own header's packet "
-                         "length %u", s->ring_stage_len, packet_dw);
+                         "length %u",
+                         object_get_typename(OBJECT(s)), s->ring_stage_len, packet_dw);
             return -1;
         }
     }
@@ -13635,7 +13675,8 @@ static int ppc_mac_gpu_ib_carry_post_load(void *opaque, int version_id)
 
     for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
         if (s->ib_carry_len[k] >= PPC_MAC_GPU_PACKET_DW) {
-            error_report("ppc-mac-gpu: corrupt snapshot: ib_carry_len %u",
+            error_report("%s: corrupt snapshot: ib_carry_len %u",
+                         object_get_typename(OBJECT(s)),
                          s->ib_carry_len[k]);
             return -1;
         }
@@ -13690,7 +13731,8 @@ static int ppc_mac_gpu_r300_post_load(void *opaque, int version_id)
         s->r3_zb_height > 16384 || s->r3_zb_ns > 8 ||
         s->r3_zconv_pitch > 16384 || s->r3_zconv_rows > 16384 ||
         s->r3_zconv_ns > 8) {
-        error_report("ppc-mac-gpu: corrupt snapshot: 3D state out of range");
+        error_report("%s: corrupt snapshot: 3D state out of range",
+                     object_get_typename(OBJECT(s)));
         return -1;
     }
     return 0;
@@ -13811,6 +13853,9 @@ static void ppc_mac_gpu_class_init(ObjectClass *klass, const void *data)
     dc->vmsd = &vmstate_ppc_mac_gpu;
     device_class_set_props(dc, ppc_mac_gpu_properties);
     dc->hotpluggable = false;
+    /* Still creatable: the qtests of the shared device code use it. */
+    dc->desc = "RV280 base of ati-radeon-9700, not supported: "
+               "use ati-radeon-9700";
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
     object_class_property_add_str(klass, "perf", ppc_mac_gpu_get_perf, NULL);
     object_class_property_add_str(klass, "trace", ppc_mac_gpu_get_trace,
@@ -13828,6 +13873,7 @@ static void ati_radeon_9700_class_init(ObjectClass *klass, const void *data)
 
     k->device_id = PPC_MAC_GPU_R300_DEVICE_ID;
     k->revision = 0x00;
+    DEVICE_CLASS(klass)->desc = "ATI Radeon 9700 PRO";
 }
 
 static const TypeInfo ati_radeon_9700_type_info = {

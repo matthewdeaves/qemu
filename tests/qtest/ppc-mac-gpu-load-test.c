@@ -141,6 +141,24 @@ static void test_vram_size(void)
     g_assert_nonnull(strstr(err_out, "vgamem_mb"));
 }
 
+/*
+ * The stock OpenBIOS shows nothing on the 9700; the card says so.  The second
+ * device is refused, which ends QEMU after the first has been set up.
+ */
+static void test_firmware_warning(void)
+{
+    g_autofree char *cmd = g_strdup_printf(
+        "%s -M mac99 -vga none -nodefaults -audio none -display none "
+        "-device ati-radeon-9700,vgamem_mb=8 "
+        "-device ppc-mac-gpu,vgamem_mb=100", getenv("QTEST_QEMU_BINARY"));
+    g_autofree char *err_out = NULL;
+    g_autoptr(GError) err = NULL;
+
+    g_assert_true(g_spawn_command_line_sync(cmd, NULL, &err_out, NULL, &err));
+    g_assert_no_error(err);
+    g_assert_nonnull(strstr(err_out, "openbios-ppc has no display entry"));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -148,5 +166,7 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/load/snapshot-registers",
                    test_snapshot_registers);
     qtest_add_func("ppc-mac-gpu/load/vram-size", test_vram_size);
+    qtest_add_func("ppc-mac-gpu/load/firmware-warning",
+                   test_firmware_warning);
     return g_test_run();
 }

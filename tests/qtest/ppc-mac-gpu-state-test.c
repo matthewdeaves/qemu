@@ -303,6 +303,18 @@ static void test_trace(void)
         g_assert(qdict_haskey(r, "error"));
         qobject_unref(r);
     }
+
+    /* The monitor's form, as the README gives it: no quotes. */
+    g_free(qtest_hmp(qts, "qom-set gpu0 trace -PPCMAC_BLIT_LOG"));
+    r = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+                  " 'path': 'gpu0', 'property': 'trace' } }");
+    g_assert_cmpstr(qdict_get_str(r, "return"), ==, "none");
+    qobject_unref(r);
+    g_free(qtest_hmp(qts, "qom-set gpu0 trace PPCMAC_BLIT_LOG"));
+    r = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
+                  " 'path': 'gpu0', 'property': 'trace' } }");
+    g_assert_cmpstr(qdict_get_str(r, "return"), ==, "PPCMAC_BLIT_LOG");
+    qobject_unref(r);
     qtest_quit(qts);
 }
 
