@@ -22,7 +22,8 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_upload', 'test_clear', 'test_vs_build',
                 'test_writeback', 'test_state_ports',
                 'test_panther_resolve', 'test_limits', 'test_cache',
-                'test_pm4_framing', 'test_us_alu', 'test_pvs_ref']
+                'test_pm4_framing', 'test_us_alu', 'test_pvs_ref',
+                'test_cache_trim']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
                    c_args: r300_cargs,
                    dependencies: libm, build_by_default: false)

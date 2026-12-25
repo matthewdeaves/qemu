@@ -1,9 +1,11 @@
 /* R300 Metal pipeline archives. SPDX-License-Identifier: GPL-2.0-or-later */
 #include "r300_metal_cache.h"
+#include "r300_cache_trim.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+#include <utime.h>
 
 id<MTLBinaryArchive> r300_metal_cache_open(id<MTLDevice> dev, NSString *dir,
     const char *source, const char *vertex_source,
@@ -43,6 +45,10 @@ id<MTLBinaryArchive> r300_metal_cache_open(id<MTLDevice> dev, NSString *dir,
     }
     id<MTLBinaryArchive> archive = [dev newBinaryArchiveWithDescriptor:ad error:error];
     *loaded = archive && ad.url;
+    if (*loaded) {
+        /* mark it used: the trim removes the longest unused first */
+        utime((*url).path.fileSystemRepresentation, NULL);
+    }
     if (!archive && ad.url) {
         /* A stale/corrupt cache is a miss, never a rendering failure. */
         ad.url = nil;
@@ -73,5 +79,10 @@ bool r300_metal_cache_store(id<MTLBinaryArchive> archive,
                     url.path.fileSystemRepresentation) == 0;
     }
     [[NSFileManager defaultManager] removeItemAtURL:tmp error:NULL];
+    if (ok) {
+        /* A folder scan per new pipeline: cheap beside its compilation. */
+        r300_cache_trim(url.path.stringByDeletingLastPathComponent
+                        .fileSystemRepresentation, R300_CACHE_LIMIT);
+    }
     return ok;
 }
