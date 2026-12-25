@@ -4,8 +4,6 @@
  * whole 8-row bands, widths that are not whole micro tiles, and sample
  * counts without a layout.  Each buffer is allocated at exactly the size
  * asked for, so that AddressSanitizer sees one byte too many.
- *
- * This work is licensed under the terms of the GNU GPL, version 2 or later.
  */
 #include <assert.h>
 #include <stdio.h>
