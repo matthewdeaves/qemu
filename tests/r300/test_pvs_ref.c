@@ -19,6 +19,8 @@
 #include <string.h>
 
 #include "../../hw/display/r300/r300_pvs.h"
+#include "../../hw/display/r300/r300_sb.h"
+#include "pvs_msl_eval.h"
 
 typedef struct {
     float temp[128][4], alt[20][4];
@@ -496,6 +498,70 @@ static void compare(int n, float a[32][4], float b[32][4])
     }
 }
 
+/* close: the host may add a dot product in another order */
+static bool near(float x, float y)
+{
+    return x == y || (isnan(x) && isnan(y)) ||
+           fabsf(x - y) <= 1e-4f * fmaxf(1.0f, fmaxf(fabsf(x), fabsf(y)));
+}
+
+/*
+ * The same random programs, straight-line ones, as the text the GPU gets:
+ * it must give what the interpreter gives.
+ */
+static void translation(void)
+{
+    static Msl m;
+    int run = 0;
+
+    for (int n = 0; n < 4000; n++) {
+        uint32_t code[8 * 4];
+        unsigned len = 1 + upto(n % 3 ? 2 : 8);
+        int max_const = (int)upto(40) - 1;
+        float consts[40][4], in[32][4], out[32][4], got[32][4];
+        R300PVSProgram p = { .code = code, .last_inst = len - 1,
+                             .consts = (const float (*)[4])consts,
+                             .max_const = max_const };
+        R300Sb sb;
+        uint32_t in_used = 0;
+
+        for (unsigned i = 0; i < len; i++) {
+            instruction(&code[4 * i]);
+        }
+        for (int i = 0; i < 160; i++) {
+            (&consts[0][0])[i] = value();
+        }
+        for (int i = 0; i < 128; i++) {
+            (&in[0][0])[i] = value();
+        }
+        r300_sb_init(&sb);
+        if (r300_pvs_to_msl(&p, &sb, &in_used)) {
+            memset(out, 0, sizeof(out));
+            /* what the interpreter cannot do, the translator must refuse */
+            assert(!r300_pvs_run(&p, (const float (*)[4])in, out));
+            m.in = (const float (*)[4])in;
+            m.in_used = in_used;
+            m.consts = (const float (*)[4])consts;
+            m.max_const = max_const;
+            msl_run(&m, sb.buf, got);
+            for (int i = 0; i < 128; i++) {
+                float x = (&got[0][0])[i], y = (&out[0][0])[i];
+
+                if (!near(x, y)) {
+                    fprintf(stderr, "program %d, output %d.%c: translation "
+                            "%g, interpreter %g\n%s", n, i / 4,
+                            "xyzw"[i % 4], x, y, sb.buf);
+                    abort();
+                }
+            }
+            run++;
+        }
+        r300_sb_free(&sb);
+    }
+    printf("%d translated programs against the interpreter\n", run);
+    assert(run > 1000);
+}
+
 int main(void)
 {
     for (int n = 0; n < 1200; n++) {
@@ -575,6 +641,7 @@ int main(void)
         free(code);
         free(consts);
     }
+    translation();
     puts("vertex shader against the reference: PASS");
     return 0;
 }
