@@ -533,7 +533,7 @@ static V expr(In *in)
 
 static void statement(In *in)
 {
-    char name[12];
+    char name[12] = "";
     float *dst = NULL;
     int width = 0;
 
@@ -545,7 +545,7 @@ static void statement(In *in)
         need(in, "=");
         V v = expr(in);
         assert(v.n == width);
-        strcpy(in->var[in->nvar].name, name);
+        snprintf(in->var[in->nvar].name, sizeof(in->var[0].name), "%s", name);
         in->var[in->nvar++].v = v;
     } else if (!strcmp(name, "t") || !strcmp(name, "oc")) {
         dst = name[0] == 't' ? in->regs->t[number_in(in, 32)]
