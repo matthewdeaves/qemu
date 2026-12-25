@@ -20,6 +20,27 @@ QEMU emulates the following PowerMac peripherals:
  *  VIA-CUDA with ADB keyboard and mouse.
 
 
+ATI Radeon 9700 PRO
+-------------------
+
+``-device ati-radeon-9700`` (PCI ``1002:4e44``) is a graphics card for
+``mac99`` that Mac OS X's own ATI drivers run unmodified.  It is experimental.
+
+* 3D is drawn only on a macOS host with Metal.  On other hosts the card has no
+  3D, Mac OS 9 reaches its desktop and Mac OS X does not: use ``-vga std``
+  there.
+* It needs an OpenBIOS patched for the card, an NDRV loader and a boot command
+  that names the card to the guest (the first two are not part of QEMU), and
+  ``-global uni-north-pci.agp-capable=on``.
+* Migration and snapshots carry the registers and 3D state, not the host's
+  textures and pipelines.
+
+``README.radeon-9700.md`` at the top of the source tree has the command line,
+the firmware's sources, the guests tried and the known problems.
+
+The ``mac99`` and ``g3beige`` machines also have the Screamer sound chip
+(playback only).
+
 Missing devices
 ---------------
 

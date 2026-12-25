@@ -89,6 +89,10 @@ Without the card, on any host: replace the lines from `-vga none` to
 | `uni-north-pci.agp-capable=on` | off | The main bridge offers AGP. Without it Apple's driver gives no 3D. |
 | `screamer.audiodev=ID` | the default backend | Where the sound chip plays |
 
+With Metal the compiled pipelines are kept in
+`~/Library/Caches/QemuMac-radeon9700/pipelines`, at most 256 MB: past that the
+ones unused longest are removed. The folder can be deleted at any time.
+
 ## What changes for a machine without the card
 
 The branch also changes things every PowerPC guest sees:
@@ -118,6 +122,8 @@ The branch also changes things every PowerPC guest sees:
 | Mac OS 9 starts at `-g`'s size and then changes to the size saved on its disk (standard VGA does the same). | Choose the size in the Monitors control panel |
 | Guest screenshots of 3D content come out wrong | Take the picture on the host |
 | Aleph One on Tiger falls back to software rendering with GLSL | Turn its shaders off |
+| Sound input is not implemented; its DMA channel is stopped as soon as the guest starts it, without transferring. The code carries an upstream note that this stop is there to keep Mac OS 9 from freezing, not how the hardware behaves | No recording in the guest |
+| The Uni-North AGP GART base is found through two file-wide variables in `hw/pci-host/uninorth.c`, so it holds for one Uni-North machine per process. `mac99` is the only user and there is one of it; a handle passed to the card would change both devices and has not been needed | Nothing |
 | `savevm`/`loadvm` carries the card's registers and 3D state, not the host's textures and pipelines, and has been tested only by the qtests | Do not rely on it for a running 3D game |
 
 ## Debugging
