@@ -48,7 +48,7 @@ static void round_trip(uint32_t pitch, uint32_t rows, uint32_t ns,
 {
     uint64_t size = r300_msaa_size(pitch, rows, ns, 4);
     size_t words = size / 4, lines = (size_t)pitch * rows * (rows_ns ? ns : 1);
-    uint32_t *was = malloc(size), *buf = malloc(size);
+    uint32_t *was = calloc(1, size), *buf = malloc(size);
 
     assert(was && buf);
     for (size_t i = 0; i < words; i++) {

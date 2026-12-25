@@ -282,7 +282,7 @@ void ppc_mac_gpu_vp_run(PPCMacGPUVPState *st, const PPCMacGPUVPInst *prog,
 
     for (uint32_t pc = 0; pc < count; pc++) {
         const PPCMacGPUVPInst *in = &prog[pc];
-        float s0[4], s1[4], s2[4], r[4] = { 0, 0, 0, 0 };
+        float s0[4] = { 0 }, s1[4], s2[4], r[4] = { 0, 0, 0, 0 };
         float *dst;
 
         if (in->sources > 0) { vp_read(st, &in->src[0], a0, s0); }
