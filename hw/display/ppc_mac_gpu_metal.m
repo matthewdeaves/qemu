@@ -951,7 +951,8 @@ static void metal_extract_vertices(const PPCMacGPU3DState *state,
                 dst->color[3] = 1.0f;         /* A = opaque (default) */
             } else {
                 /* TEX0 disabled: read packed RGBA from [4] */
-                uint32_t rgba = src[4];
+                uint32_t rgba;
+                memcpy(&rgba, &src[4], sizeof(rgba));  /* bits, not value */
                 dst->color[0] = ((rgba >> 16) & 0xFF) / 255.0f;  /* R */
                 dst->color[1] = ((rgba >>  8) & 0xFF) / 255.0f;  /* G */
                 dst->color[2] = ((rgba >>  0) & 0xFF) / 255.0f;  /* B */
@@ -4609,7 +4610,9 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 uint32_t sc_bottom = (sc_wh >> 16) & 0x3FFF;
 
                 /* Only apply if scissor defines a valid sub-region */
+                /* a corner off the target would wrap the size below */
                 if (sc_right > sc_left && sc_bottom > sc_top &&
+                    sc_left < rt_width && sc_top < rt_height &&
                     (sc_left > 0 || sc_top > 0 ||
                      sc_right < rt_width || sc_bottom < rt_height)) {
                     uint32_t s_x = sc_left;

@@ -297,7 +297,8 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 - (void) selectConsoleLocked:(unsigned int)index
 {
     QemuConsole *con = qemu_console_lookup_by_index(index);
-    if (!con) {
+    /* no kbd: a menu event after cocoa_display_cleanup() */
+    if (!con || !kbd) {
         return;
     }
 
@@ -539,7 +540,9 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
         if (userSized) {
             want = [self fixAspectRatio:now];
         }
-        if (want.width > room.width || want.height > room.height) {
+        /* a window on no screen has no room to fit into: leave the size */
+        if (room.width > 0 && room.height > 0 &&
+            (want.width > room.width || want.height > room.height)) {
             want = [self fixAspectRatio:room];
         }
         [win setContentSize:want];

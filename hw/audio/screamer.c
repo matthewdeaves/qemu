@@ -330,7 +330,9 @@ static void screamerspk_callback(void *opaque, int free_b)
         return;
     }
     if (!s->primed) {
-        if (s->wpos - s->rpos < s->rate * SCREAMER_PRIME_MS / 1000) {
+        /* a ring smaller than the jitter buffer must still start */
+        if (s->wpos - s->rpos < MIN(s->rate * SCREAMER_PRIME_MS / 1000,
+                                    s->samples / 2)) {
             return;
         }
         s->primed = true;

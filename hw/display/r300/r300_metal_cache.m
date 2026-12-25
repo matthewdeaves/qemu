@@ -69,8 +69,11 @@ bool r300_metal_cache_store(id<MTLBinaryArchive> archive,
     BOOL ok = [archive addRenderPipelineFunctionsWithDescriptor:desc error:error];
     desc.binaryArchives = saved;
     [saved release];
+    /* two threads can compile one shader: each writes a file of its own */
+    static unsigned serial;
     NSURL *tmp = [NSURL fileURLWithPath:[url.path
-        stringByAppendingFormat:@".tmp-%d", getpid()]];
+        stringByAppendingFormat:@".tmp-%d-%u", getpid(),
+        __atomic_fetch_add(&serial, 1, __ATOMIC_RELAXED)]];
     if (ok) {
         ok = [archive serializeToURL:tmp error:error];
     }
