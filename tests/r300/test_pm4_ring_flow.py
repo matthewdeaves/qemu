@@ -252,6 +252,8 @@ static struct {
 
 static FILE *r300_ringdump(void) { return NULL; }
 
+static long long g_get_real_time(void) { return 0; }
+#define pm4_kick_sums(s, ring, n) ((void)0)
 static void qemu_log(const char *fmt, ...)
 {
     va_list ap;

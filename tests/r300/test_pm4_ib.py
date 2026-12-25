@@ -39,6 +39,8 @@ typedef struct { int unused; } PPCMacGPUCPReadTrace;
 static int g_in_pm4;
 static const char *cp_submission = "test";
 static FILE *r300_ringdump(void) { return NULL; }
+static long long g_get_real_time(void) { return 0; }
+#define pm4_ib_check(s, base, data, size, consumed) ((void)0)
 static void qemu_log(const char *fmt, ...) { (void)fmt; }
 #define gpu_debug_log(...) ((void)0)
 #define g_malloc malloc
