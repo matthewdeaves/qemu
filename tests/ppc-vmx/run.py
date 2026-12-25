@@ -3,7 +3,7 @@
 
 usage: run.py [--diff] [path/to/qemu-system-ppc]
 
-With --diff the image also runs twice, PPC_VMX_HOST=1 and =0, and the exact
+With --diff the image also runs twice, PPCMAC_VMX_HOST=1 and =0, and the exact
 output hashes of the float ops must agree (old helpers are the oracle).
 
 Needs Homebrew llvm (clang with the PowerPC target) and lld.
@@ -140,7 +140,7 @@ def run_image(img, out, host=None):
         os.unlink(sock)
     env = dict(os.environ)
     if host is not None:
-        env['PPC_VMX_HOST'] = host
+        env['PPCMAC_VMX_HOST'] = host
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '64',
                           *boot_args(out, img), '-display', 'none',
                           '-serial', 'none', '-audio', 'none',
@@ -176,7 +176,7 @@ def main():
     img = build(out)
     fails, hashes = run_image(img, out)
     if DIFF:
-        print('-- again with PPC_VMX_HOST=0 (old helpers)')
+        print('-- again with PPCMAC_VMX_HOST=0 (old helpers)')
         _, old = run_image(img, out, '0')
         n = len(DIFF_OPS)
         for i, (new_h, old_h) in enumerate(zip(hashes, old)):

@@ -1197,7 +1197,7 @@ static bool r300_draw_gpu_vs_enabled(const R300State *st)
 {
     static int cpu_vs = -1;
     if (cpu_vs < 0) {
-        cpu_vs = getenv("R300_CPU_VS") != NULL;
+        cpu_vs = getenv("PPCMAC_R300_CPU_VS") != NULL;
     }
     return st->gpu_vs && !cpu_vs;
 }

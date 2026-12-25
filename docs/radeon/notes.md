@@ -27,7 +27,7 @@ programs to Metal.
 
 - Points, lines, polygon mode, flat and two-sided colour, flow control,
   rectangle lists, bypass draws and AA resolves stay on the CPU interpreter
-  (`R300_CPU_VS=1` forces it everywhere).
+  (`PPCMAC_R300_CPU_VS=1` forces it everywhere).
 - Vertex functions are compiled with safe math (the `_DX` and `_FF` opcodes need
   it); the pipeline archive key carries that policy, so an archive built with
   fast math is never used for them.

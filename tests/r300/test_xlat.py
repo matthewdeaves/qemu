@@ -33,6 +33,8 @@ program = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* the card reads these once; here each use asks */
+#define PPCMAC_SW(id) getenv("PPCMAC_" #id)
 
 #define le32_to_cpu(x) (x)      /* the table below is in host order */
 #define be32_to_cpu(x) (x)
@@ -134,8 +136,8 @@ with tempfile.TemporaryDirectory(prefix='xlat-') as tmp:
         '-Wno-unused-function', '-Wno-unused-parameter',
         str(c), '-o', str(binary)], check=True)
     env = dict(os.environ)
-    env.pop('PPCGPU_XLAT', None)
+    env.pop('PPCMAC_XLAT', None)
     subprocess.run([str(binary)], check=True, env=env)
-    env['PPCGPU_XLAT'] = 'old'
+    env['PPCMAC_XLAT'] = 'old'
     subprocess.run([str(binary), 'old'], check=True, env=env)
 print('one translation by range: PASS')

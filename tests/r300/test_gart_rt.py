@@ -27,6 +27,8 @@ program = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* the card reads these once; here each use asks */
+#define PPCMAC_SW(id) getenv("PPCMAC_" #id)
 
 typedef uint64_t hwaddr;
 typedef struct {
@@ -77,7 +79,7 @@ int main(int argc, char **argv)
         lost += ((uint8_t *)guest)[i] != want;
     }
     printf("%u bytes of the guest's lost\n", lost);
-    /* with PPCGPU_RT_LOAD=0 the old way must be seen to lose them */
+    /* with PPCMAC_RT_LOAD=0 the old way must be seen to lose them */
     return load ? lost != 0 : lost == 0;
 }
 '''
@@ -89,8 +91,8 @@ with tempfile.TemporaryDirectory(prefix="gart-rt-") as tmp:
         "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
         str(c), "-o", str(binary)], check=True)
     env = dict(os.environ)
-    env.pop("PPCGPU_RT_LOAD", None)
+    env.pop("PPCMAC_RT_LOAD", None)
     subprocess.run([str(binary)], check=True, env=env)
-    env["PPCGPU_RT_LOAD"] = "0"
+    env["PPCMAC_RT_LOAD"] = "0"
     subprocess.run([str(binary), "off"], check=True, env=env)
 print("copy of a colour buffer in guest memory keeps what was not drawn: PASS")

@@ -27,8 +27,8 @@ clang -O1 -framework Metal -framework Foundation \
 "$T/test_zs"
 "$T/test_fmt"
 "$T/test_raster"
-env -u R300_CPU_VS "$T/test_gpuvs"
-R300_CPU_VS=1 "$T/test_gpuvs"
+env -u PPCMAC_R300_CPU_VS "$T/test_gpuvs"
+PPCMAC_R300_CPU_VS=1 "$T/test_gpuvs"
 CACHE=$(mktemp -d "$T/archive.XXXXXX")
 trap 'rm -rf "$CACHE"' 0
 "$T/test_archive" "$CACHE"

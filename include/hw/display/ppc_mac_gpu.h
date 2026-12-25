@@ -1,10 +1,16 @@
 /*
- * PPC Mac GPU - ATI Radeon 9200 (RV280) compatible display device for QEMU
+ * ati-radeon-9700 and its parent device ppc-mac-gpu (Radeon 9200, RV280):
+ * PCI identities, register names and the device state
  *
- * Emulates enough of the RV280 register interface for Mac OS X Tiger/Leopard
- * ATI kext attachment and accelerated framebuffer operation.
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Copyright (c) 2024
+ * Copyright (c) 2024 and later, the authors.  Upstream's notice reads
+ * "Copyright (c) 2024" and names no holder.  Authors, by the commits and
+ * the sources they come from:
+ *   Spartan0285 (PowerEmu, the RV280 card)
+ *   linuxkid473 (poweremu-qemu, the R300)
+ *   Steven Troughton-Smith
+ *   Matthew Deaves
  *
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
  * See the COPYING file in the top-level directory.
@@ -676,7 +682,7 @@ struct PPCMacGPUState {
     MemoryRegion vram_bar;      /* r300: BAR0 = aperture 0 (vram) + aperture 1 */
     MemoryRegion vram_ap1;      /* r300: aperture 1, byte-swapping view of vram */
     uint32_t r300_surf[32];     /* r300: SURFACE0..7 regs (0x0B00 + 4*i) */
-    MemoryRegion r300_watch;    /* $R300_SURFWATCH: logs CPU access to surface 0 */
+    MemoryRegion r300_watch;    /* $PPCMAC_R300_SURFWATCH: logs CPU access to surface 0 */
     bool r300_watch_on;
     uint32_t r300_watch_base, r300_watch_logged;
     MemoryRegion io;            /* BAR1: I/O register alias */
@@ -694,7 +700,7 @@ struct PPCMacGPUState {
     bool r300;                  /* ati-radeon-9700: R300 instead of RV280 */
     struct R300State *r3;       /* R300 3D register file (r300 only) */
     struct R300Arrays r3_arrays;    /* last 3D_LOAD_VBPNTR */
-    FILE *r3_dump;              /* $R300_DUMP: state dumps at draws */
+    FILE *r3_dump;              /* $PPCMAC_R300_DUMP: state dumps at draws */
     uint32_t r3_trace_lines;    /* register trace after the first draw */
     uint32_t r300_src_swap;     /* 0x15D4: 2D upload source endian swap */
     bool r3_zpass_active;       /* ZB_ZPASS_DATA written, count Z-pass samples */

@@ -3679,13 +3679,13 @@ void HELPER(XVF64GERNN)(CPUPPCState *env, ppc_vsr_t *a, ppc_vsr_t *b,
  * X runs applications in - round to nearest, no FP exception enabled, NI off
  * - the host FPU gives the IEEE result PowerPC defines, so compute there.
  * fastfp.h says which results that covers and how inexactness is found;
- * everything else falls back to softfloat.  PPC_STRICT_FP=1 disables it.
+ * everything else falls back to softfloat.  PPCMAC_STRICT_FP=1 disables it.
  */
 static inline bool fastfp_ok(CPUPPCState *env)
 {
     static int strict = -1;
     if (unlikely(strict < 0)) {
-        const char *e = getenv("PPC_STRICT_FP");
+        const char *e = getenv("PPCMAC_STRICT_FP");
         strict = e && e[0] == '1';
     }
     return !strict && !(env->fpscr & (FP_VE | FP_OE | FP_UE | FP_ZE | FP_XE |

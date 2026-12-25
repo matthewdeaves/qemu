@@ -5,7 +5,7 @@
  * Arithmetic: every A-form operation over special, random and boundary
  * operands, from two FPSCR states.  Result and FPSCR of each case are written
  * to memory; run.py runs the image with the host fast path and again with
- * PPC_STRICT_FP=1 (softfloat) and the two dumps must be identical.
+ * PPCMAC_STRICT_FP=1 (softfloat) and the two dumps must be identical.
  *
  * Sequences: operations one after another with nothing in between, and at
  * random places something that looks at FPSCR (mffs, mcrfs, a record form) or

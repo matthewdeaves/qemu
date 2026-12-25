@@ -16,7 +16,7 @@
  *   +0x1000 DIFF_OPS * 2 hashes (NJ=0, NJ=1) of every float op's exact
  *           output words and VSCR over random and directed inputs, NaN
  *           payloads included.  run.py --diff runs the image with the host
- *           paths on and off (PPC_VMX_HOST) and requires identical hashes:
+ *           paths on and off (PPCMAC_VMX_HOST) and requires identical hashes:
  *           the old helpers are the oracle.
  *
  * Built by run.py with clang --target=powerpc-unknown-none -maltivec.

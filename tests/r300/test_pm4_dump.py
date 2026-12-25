@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
 """
-PPCGPU_PM4_DUMP: a command buffer that did not parse is summed up in the log
+PPCMAC_PM4_DUMP: a command buffer that did not parse is summed up in the log
 and written whole to the file; the first misses are the ones kept; without
 the switch nothing is read at all.
 """
@@ -26,6 +26,8 @@ program = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* the card reads these once; here each use asks */
+#define PPCMAC_SW(id) getenv("PPCMAC_" #id)
 
 typedef uint64_t hwaddr;
 typedef struct { int unused; } PPCMacGPUState, PPCMacGPUCPReadTrace;
@@ -131,10 +133,10 @@ with tempfile.TemporaryDirectory(prefix="pm4-dump-") as tmp:
         "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",
         "-Wno-unused-function", str(c), "-o", str(binary)], check=True)
     env = dict(os.environ)
-    env.pop("PPCGPU_PM4_DUMP", None)
+    env.pop("PPCMAC_PM4_DUMP", None)
     subprocess.run([str(binary), "off"], check=True, env=env)
     dump = Path(tmp) / "dump.txt"
-    env["PPCGPU_PM4_DUMP"] = str(dump)
+    env["PPCMAC_PM4_DUMP"] = str(dump)
     subprocess.run([str(binary)], check=True, env=env)
     text = dump.read_text()
     assert "MISS 1 base=10000400 size=16 offset=9\nPRE " in text
@@ -143,4 +145,4 @@ with tempfile.TemporaryDirectory(prefix="pm4-dump-") as tmp:
     assert "LATER 1      5: " not in text       # as it was when run
     assert "LATER 1      7: 80000107 -> 000105bb\n" in text
     assert "LATER 1: 1 dwords changed after 20 ms\n" in text
-print("PPCGPU_PM4_DUMP: PASS")
+print("PPCMAC_PM4_DUMP: PASS")

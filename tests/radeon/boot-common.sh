@@ -46,8 +46,8 @@ boot_start() {
             -device ati-radeon-9700,addr=0e.0,vgamem_mb=128,romfile= "$@"
     fi
 
-    # PPCGPU_RATE logs the card's rates; see hw/display/ppc_mac_gpu.c
-    PPCGPU_RATE=${PPCGPU_RATE:-1} nice -n "${NICE:-15}" \
+    # PPCMAC_RATE logs the card's rates; see hw/display/ppc_mac_gpu.c
+    PPCMAC_RATE=${PPCMAC_RATE:-1} nice -n "${NICE:-15}" \
         "$qemu/bin/qemu-system-ppc" \
         -L "$fw" -L "$qemu/share/qemu" -M mac99,via=pmu -cpu 7400_v2.9 -m 768 \
         -g 1024x768x32 \

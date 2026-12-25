@@ -102,8 +102,8 @@ The branch also changes things every PowerPC guest sees:
 - **Faster PowerPC code**: fadd, fmul, fmadd and their kin on the host's FPU when
   that gives the same result and the same FPSCR (FI is computed only when the
   guest reads it), `lmw`/`stmw` inline, `lfs`/`stfs` conversion inline, FPRF
-  inline, and on Arm hosts AltiVec on NEON. `PPC_STRICT_FP=1` and
-  `PPC_VMX_HOST=0` switch the host paths off.
+  inline, and on Arm hosts AltiVec on NEON. `PPCMAC_STRICT_FP=1` and
+  `PPCMAC_VMX_HOST=0` switch the host paths off.
 - **Cocoa**: the window opens at the guest's size; shutting a guest down does not
   crash.
 
@@ -124,55 +124,55 @@ The branch also changes things every PowerPC guest sees:
 
 Environment variables, all off by default. Those marked in the last column can
 also be changed in a running machine from the monitor:
-`qom-set /machine/peripheral/gpu trace "POWEREMU_TEX_TRACE=1"` (give the card
+`qom-set /machine/peripheral/gpu trace "PPCMAC_TEX_TRACE"` (give the card
 `id=gpu`). The table is `hw/display/ppc_mac_gpu_switches.h`; a test keeps this
 list equal to it.
 
 | Name | Meaning | Not set | `trace` |
 |---|---|---|---|
-| `POWEREMU_FENCE_TRACE` | scratch register values the guest reads | off | yes |
-| `POWEREMU_POLL_TRACE` | registers the guest is polling | off | yes |
-| `POWEREMU_STALL_TRACE` | accesses before the guest stopped drawing | off | yes |
-| `POWEREMU_TEX_TRACE` | each texture and 2D pixel format, once | off | yes |
-| `POWEREMU_VP_TRACE` | vertex program inputs and results | off | yes |
-| `POWEREMU_YUV_TRACE` | contents of YUV textures | off | yes |
-| `PPCGPU_BLIT_LOG` | 2D copies, to /tmp/gpu_blit_* | off | yes |
-| `PPCGPU_RATE` | frames and draws a second | off | yes |
-| `PPCGPU_SEQ_LOG` | every 2D rectangle in order, to /tmp/gpu_seq.log | off | yes |
-| `PPCGPU_PM4_DUMP` | command buffers that did not parse: summary to the log, contents here | off | no |
-| `PPCGPU_RT_LOAD` | 0: copy colour buffers back to guest memory without loading them | on | no |
-| `PPCGPU_XLAT` | old: try one address table, then the other, instead of choosing by the card's ranges | by range | no |
-| `PPCGPU_TEXDUMP` | textures to files in /tmp/texdump | off | yes |
-| `PPCGPU_WINDOWS` | the guest's windows as their copies show them (2: every copy) | off | yes |
-| `PPCGPU_DEBUG_LOG` | 1: every register access, to /tmp/gpu_all_access.log (slow) | off | no |
-| `PPCGPU_DIAG` | diagnostics, and 3D draws to /tmp/gpu_3d_draws.log | off | no |
-| `PPCGPU_SPOTLOG` | the first spot lights | off | no |
-| `PPCGPU_TEXLOG` | each changed texture of the RV280 | off | no |
-| `PPCGPU_TRACETEX` | fmt:w:h[:agp]: full state of draws sampling that texture | off | no |
-| `PPCGPU_TRAFFIC` | how the guest reaches the card, once a second | off | no |
-| `PPCGPU_ZCHECK` | check the depth buffer | off | no |
-| `PPCGPU_ZDEBUG` | show depth decisions in the picture | off | no |
-| `R300_DRAWLOG` | file: one line per draw, at most 200000 | off | no |
-| `R300_DUMP` | path prefix: ring state and surfaces | off | no |
-| `R300_RINGDUMP` | file: the command ring | off | no |
-| `SCREAMER_DEBUG` | audio counters | off | no |
-| `POWEREMU_WB_BE` | write fences and ring pointer back big-endian | little-endian | yes |
-| `PPCGPU_ASYNC_DRAW` | 1: draw on a thread of its own | off | no |
-| `PPCGPU_ASYNC_FENCE` | 0: fences synchronous, 1: deferred | hybrid | no |
-| `PPCGPU_CSQ` | queue count the guest reads: busy or idle | busy once after work | no |
-| `PPCGPU_FENCE_WAIT_US` | how long a hybrid fence waits | 250 | no |
-| `PPCGPU_NO_TILING` | 1: ignore surface tiling | tiling | no |
-| `PPCGPU_R200_DIRECT` | 0: do not draw directly to VRAM (RV280) | direct | no |
-| `PPCGPU_SPLIT` | 0: do not split large batches (RV280) | split | no |
-| `PPCGPU_VERIFY_FETCH` | 1: check vertex fetches | off | no |
-| `PPCGPU_VP` | 0: put vertex programs aside | on | no |
-| `PPCGPU_VP_MAP` | order of colour inputs: 0, 1 or 2 | 2 | no |
-| `R300_CPU_VS` | run R300 vertex programs on the CPU | GPU | no |
-| `R300_SURFWATCH` | watch CPU access to a tiled surface | off | no |
-| `R300_SYNC` | no batching of draws | batched | no |
-| `SCREAMER_RING` | audio ring size in frames | 8192 | no |
-| `PPC_STRICT_FP` | 1: all floating point in softfloat | fast paths | no |
-| `PPC_VMX_HOST` | 0: AltiVec without the host's vector unit | host | no |
+| `PPCMAC_FENCE_TRACE` | scratch register values the guest reads | off | yes |
+| `PPCMAC_POLL_TRACE` | registers the guest is polling | off | yes |
+| `PPCMAC_STALL_TRACE` | accesses before the guest stopped drawing | off | yes |
+| `PPCMAC_TEX_TRACE` | each texture and 2D pixel format, once | off | yes |
+| `PPCMAC_VP_TRACE` | vertex program inputs and results | off | yes |
+| `PPCMAC_YUV_TRACE` | contents of YUV textures | off | yes |
+| `PPCMAC_BLIT_LOG` | 2D copies, to /tmp/gpu_blit_* | off | yes |
+| `PPCMAC_RATE` | frames and draws a second | off | yes |
+| `PPCMAC_PM4_DUMP` | command buffers that did not parse: summary to the log, contents here | off | no |
+| `PPCMAC_RT_LOAD` | 0: copy colour buffers back to guest memory without loading them | on | no |
+| `PPCMAC_XLAT` | old: translate card addresses by trying one table, then the other | by range | no |
+| `PPCMAC_SEQ_LOG` | every 2D rectangle in order, to /tmp/gpu_seq.log | off | yes |
+| `PPCMAC_TEXDUMP` | textures to files in /tmp/texdump | off | yes |
+| `PPCMAC_WINDOWS` | the guest's windows as their copies show them (2: every copy) | off | yes |
+| `PPCMAC_DEBUG_LOG` | 1: every register access, to /tmp/gpu_all_access.log (slow) | off | no |
+| `PPCMAC_DIAG` | diagnostics, and 3D draws to /tmp/gpu_3d_draws.log | off | no |
+| `PPCMAC_SPOTLOG` | the first spot lights | off | no |
+| `PPCMAC_TEXLOG` | each changed texture of the RV280 | off | no |
+| `PPCMAC_TRACETEX` | fmt:w:h[:agp]: full state of draws sampling that texture | off | no |
+| `PPCMAC_TRAFFIC` | how the guest reaches the card, once a second | off | no |
+| `PPCMAC_ZCHECK` | check the depth buffer | off | no |
+| `PPCMAC_ZDEBUG` | show depth decisions in the picture | off | no |
+| `PPCMAC_R300_DRAWLOG` | file: one line per draw, at most 200000 | off | no |
+| `PPCMAC_R300_DUMP` | path prefix: ring state and surfaces | off | no |
+| `PPCMAC_R300_RINGDUMP` | file: the command ring | off | no |
+| `PPCMAC_SCREAMER_DEBUG` | audio counters | off | no |
+| `PPCMAC_WB_BE` | write fences and ring pointer back big-endian | little-endian | yes |
+| `PPCMAC_ASYNC_DRAW` | 1: draw on a thread of its own | off | no |
+| `PPCMAC_ASYNC_FENCE` | 0: fences synchronous, 1: deferred | hybrid | no |
+| `PPCMAC_CSQ` | queue count the guest reads: busy or idle | busy once after work | no |
+| `PPCMAC_FENCE_WAIT_US` | how long a hybrid fence waits | 250 | no |
+| `PPCMAC_NO_TILING` | 1: ignore surface tiling | tiling | no |
+| `PPCMAC_R200_DIRECT` | 0: do not draw directly to VRAM (RV280) | direct | no |
+| `PPCMAC_SPLIT` | 0: do not split large batches (RV280) | split | no |
+| `PPCMAC_VERIFY_FETCH` | 1: check vertex fetches | off | no |
+| `PPCMAC_VP` | 0: put vertex programs aside | on | no |
+| `PPCMAC_VP_MAP` | order of colour inputs: 0, 1 or 2 | 2 | no |
+| `PPCMAC_R300_CPU_VS` | run R300 vertex programs on the CPU | GPU | no |
+| `PPCMAC_R300_SURFWATCH` | watch CPU access to a tiled surface | off | no |
+| `PPCMAC_R300_SYNC` | no batching of draws | batched | no |
+| `PPCMAC_SCREAMER_RING` | audio ring size in frames | 8192 | no |
+| `PPCMAC_STRICT_FP` | 1: all floating point in softfloat | fast paths | no |
+| `PPCMAC_VMX_HOST` | 0: AltiVec without the host's vector unit | host | no |
 
 ## Tests
 

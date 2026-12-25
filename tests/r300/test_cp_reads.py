@@ -29,6 +29,8 @@ stub = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+/* the card reads these once; here each use asks */
+#define PPCMAC_SW(id) getenv("PPCMAC_" #id)
 #include <inttypes.h>
 #include <endian.h>
 '''
@@ -206,4 +208,4 @@ with tempfile.TemporaryDirectory(prefix='cp-reads-',
     # these are the readers with each table tried in turn, which is now the
     # comparison switch; the choice by range is test_xlat.py's
     subprocess.run([str(binary)], check=True,
-                   env=dict(os.environ, PPCGPU_XLAT='old'))
+                   env=dict(os.environ, PPCMAC_XLAT='old'))

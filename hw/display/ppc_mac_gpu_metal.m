@@ -1,25 +1,24 @@
 /*
- * PPC Mac GPU - Metal Rendering Backend
+ * ati-radeon-9700: the Metal renderer
  *
- * Translates ATI Radeon 9200 (R200) 3D commands into Apple Metal draw calls.
- * Primary use case: Quartz Extreme window compositing — textured quads with
- * alpha blending. This is NOT a full OpenGL implementation, just enough R200
- * 3D pipeline emulation to satisfy Tiger's QE compositor.
+ * Draws the card's 3D on a macOS host: R300 state and the fragment and
+ * vertex programs translated to Metal Shading Language (see r300/), and the
+ * R200 paths of the parent device ppc-mac-gpu.  VRAM is one MTLBuffer that
+ * the guest's CPU and the GPU share.  Draws are batched into command
+ * buffers and waited for when the guest's fences or reads need the result.
  *
- * Architecture:
- *   1. Guest writes 3D state via PM4 Type 0 packets (stored in regs_3d[])
- *   2. Guest issues draw commands via PM4 Type 3 (DRAW_VBUF/IMMD/INDX)
- *   3. Device code snapshots 3D state into PPCMacGPU3DState
- *   4. This backend translates state → Metal pipeline, reads textures from
- *      VRAM, renders to an offscreen target, copies result back to VRAM
- *      at rb3d_coloroffset for the existing display scanout to pick up
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Threading: All Metal work is synchronous on the vCPU thread. We call
- * waitUntilCompleted after each command buffer. This is acceptable because
- * QE draws are infrequent (~60fps, 10-30 textured quads per frame).
+ * Copyright (c) 2024 and later, the authors.  Upstream's notice reads
+ * "Copyright (c) 2024" and names no holder.  Authors, by the commits and
+ * the sources they come from:
+ *   Spartan0285 (PowerEmu, the RV280 card)
+ *   linuxkid473 (poweremu-qemu, the R300)
+ *   Steven Troughton-Smith
+ *   Matthew Deaves
  *
- * Copyright (c) 2024
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
+ * See the COPYING file in the top-level directory.
  */
 
 #include "qemu/osdep.h"
@@ -36,6 +35,7 @@
 #include "r300/r300_metal_cache.h"
 #include "ppc_mac_gpu_3d_regs.h"
 #include "ppc_mac_gpu_surface.h"
+#include "ppc_mac_gpu_switches.h"
 
 static bool metal_flush_r200(void *opaque);
 
@@ -45,7 +45,7 @@ static bool r200_diag_on(void)
     static int on = -1;
 
     if (on < 0) {
-        on = getenv("PPCGPU_DIAG") != NULL;
+        on = PPCMAC_SW(DIAG) != NULL;
     }
     return on;
 }
@@ -5709,7 +5709,7 @@ static bool r200_zcheck_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        on = getenv("PPCGPU_ZCHECK") != NULL;
+        on = PPCMAC_SW(ZCHECK) != NULL;
     }
     return on;
 }
@@ -6007,7 +6007,7 @@ static int g_r200_nwritten;
  * one completes (fences between render passes, a shared event between
  * command buffers).  The written ranges stay for the CPU-side checks;
  * conflicts only look at the current batch's (epoch).
- * PPCGPU_SPLIT=0 goes back to waiting.
+ * PPCMAC_SPLIT=0 goes back to waiting.
  */
 static uint32_t g_r200_epoch;
 static id<MTLSharedEvent> g_r200_event;
@@ -6026,7 +6026,7 @@ static bool r200_split_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("PPCGPU_SPLIT");
+        const char *e = PPCMAC_SW(SPLIT);
         on = !(e && e[0] == '0');
     }
     return on;
@@ -6528,7 +6528,7 @@ static bool metal_flush_r200(void *opaque)
  * starts on the GPU only after this one completes, so its draws may
  * overwrite what this one sampled or read what it rendered. Ordered via a
  * fence within the still-open command buffer (see above), not a new one.
- * PPCGPU_SPLIT=0 waits instead.
+ * PPCMAC_SPLIT=0 waits instead.
  */
 static void r200_split(PPCMacGPUMetalState *st)
 {
@@ -6764,7 +6764,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         }
                     }
                 }
-                if (getenv("POWEREMU_TEX_TRACE")) {
+                if (PPCMAC_SW(TEX_TRACE)) {
                     static uint64_t last_kind;
                     static int yuv_drawn;
                     uint64_t kind = ((uint64_t)tu->format << 40) | ((uint64_t)tu->swap << 36)
@@ -6872,7 +6872,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 u.texfilt[t][0] = tu->filter;
                 static int dxt_logged;
                 if (dxt_logged++ < 3 ||
-                    (getenv("POWEREMU_TEX_TRACE") && dxt_logged < 12)) {
+                    (PPCMAC_SW(TEX_TRACE) && dxt_logged < 12)) {
                     fprintf(stderr, "ppc-mac-gpu dxt: DXT%u %ux%u pitch %u at 0x%x%s\n",
                             tu->format == 12 ? 1 : tu->format == 14 ? 3 : 5,
                             tu->width, tu->height, row, tu->offset,
@@ -7050,7 +7050,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             u.zinfo[2] = pkt->stencil_refmask;
             static int zdebug = -1;
             if (zdebug < 0) {
-                zdebug = getenv("PPCGPU_ZDEBUG") != NULL;
+                zdebug = PPCMAC_SW(ZDEBUG) != NULL;
             }
             u.zinfo[3] = zdebug ? 0x5a5a : 0;
         }

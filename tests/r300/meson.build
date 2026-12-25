@@ -30,8 +30,8 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
   # is read before it is written shows up.
   env = environment({'MallocPreScribble': '1'})
   if name == 'test_vs_build'
-    env.unset('R300_CPU_VS')
-    test(name + '-cpu', exe, env: {'MallocPreScribble': '1', 'R300_CPU_VS': '1'},
+    env.unset('PPCMAC_R300_CPU_VS')
+    test(name + '-cpu', exe, env: {'MallocPreScribble': '1', 'PPCMAC_R300_CPU_VS': '1'},
          workdir: meson.current_source_dir(), suite: ['unit', 'r300'])
   endif
   # some read their register dump from this folder

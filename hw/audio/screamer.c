@@ -91,12 +91,12 @@ static struct {
     int zr;
 } sdbg;
 
-static int sdbg_on = -1;                /* SCREAMER_DEBUG=1: per-second stats */
+static int sdbg_on = -1;                /* PPCMAC_SCREAMER_DEBUG=1: per-second stats */
 
 static void sdbg_tick(ScreamerState *s)
 {
     if (sdbg_on < 0) {
-        sdbg_on = getenv("SCREAMER_DEBUG") != NULL;
+        sdbg_on = getenv("PPCMAC_SCREAMER_DEBUG") != NULL;
     }
     if (!sdbg_on) {
         return;
@@ -379,8 +379,8 @@ static void screamer_update_settings(ScreamerState *s)
      */
     s->shift = 2;
     if (!s->mixbuf) {
-        /* SCREAMER_RING=<frames> overrides the default (for tuning) */
-        const char *e = getenv("SCREAMER_RING");
+        /* PPCMAC_SCREAMER_RING=<frames> overrides the default (for tuning) */
+        const char *e = getenv("PPCMAC_SCREAMER_RING");
         s->samples = e ? MAX(atoi(e), 256) : SCREAMER_RING_FRAMES;
         s->mixbuf = g_malloc0(s->samples << s->shift);
     }

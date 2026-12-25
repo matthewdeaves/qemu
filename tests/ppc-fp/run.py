@@ -4,7 +4,7 @@
 
 usage: run.py [--bench] [path/to/qemu-system-ppc]
 
-The first run uses the host FP fast path, the second PPC_STRICT_FP=1
+The first run uses the host FP fast path, the second PPCMAC_STRICT_FP=1
 (softfloat).  Result and FPSCR of every case must be the same.  lfs/stfs and
 lmw/stmw are checked by the guest itself.  --bench runs the image once and
 only prints the times.
@@ -73,7 +73,7 @@ def run_image(img, out, strict):
     dump = os.path.join(out, 'records.bin')
     if os.path.exists(sock):
         os.unlink(sock)
-    env = dict(os.environ, PPC_STRICT_FP='1' if strict else '0')
+    env = dict(os.environ, PPCMAC_STRICT_FP='1' if strict else '0')
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '128',
                           *vmx.boot_args(out, img),
                           '-display', 'none', '-serial', 'none',

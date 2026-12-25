@@ -25,6 +25,7 @@ stub = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#define gpu_diag_on() false
 typedef struct PPCMacGPUState {
     struct { uint64_t stall_ib_done, stall_ib_lost, stall_ib_dwords;
              uint32_t mc_fb_location; } regs;

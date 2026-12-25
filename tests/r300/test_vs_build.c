@@ -79,7 +79,7 @@ int main(void)
     assert(cpu.verts && !cpu.vs_msl); /* non-Metal capability defaults off */
     base.gpu_vs = true;
     R300DrawPacket gpu = build(&base, 13);
-    if (getenv("R300_CPU_VS")) {
+    if (getenv("PPCMAC_R300_CPU_VS")) {
         assert(gpu.verts && !gpu.vs_msl && gpu.num_verts == cpu.num_verts);
         for (unsigned i = 0; i < cpu.num_verts; i++) {
             assert(!memcmp(cpu.verts[i].pos, gpu.verts[i].pos,
@@ -88,7 +88,7 @@ int main(void)
                            sizeof(cpu.verts[i].v)));
             assert(cpu.verts[i].aux[0] == gpu.verts[i].aux[0]);
         }
-        puts("R300_CPU_VS=1: Metal-capable draw uses interpreter; "
+        puts("PPCMAC_R300_CPU_VS=1: Metal-capable draw uses interpreter; "
              "all vertex positions, varyings and fog match PASS");
     } else {
         assert(gpu.vs_msl && !gpu.verts && gpu.vs_idx && gpu.vs_u);

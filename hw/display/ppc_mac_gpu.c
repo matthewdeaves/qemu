@@ -1,21 +1,26 @@
 /*
- * PPC Mac GPU - ATI Radeon 9200 (RV280) compatible display device for QEMU
+ * ati-radeon-9700: an ATI Radeon 9700 PRO (R300, 1002:4E44) for mac99
  *
- * Emulates enough of the RV280 register interface for Mac OS X Tiger/Leopard
- * ATI kext attachment and accelerated framebuffer operation on PowerMac G4.
+ * The PCI device, its registers, the command processor (ring, indirect
+ * buffers, PM4), the GART and AGP translation, the 2D engine, the CRTC and
+ * the display surface, and the decoding of 3D state into draws.  Mac OS X's
+ * own ATIRadeon9700 kext and GL driver run the card unmodified.  3D is drawn
+ * by ppc_mac_gpu_metal.m on a macOS host with Metal; elsewhere the card has
+ * no 3D.  README.radeon-9700.md says which guests work.
  *
- * Strategy: Radeon compatibility path. We present PCI IDs that match the
- * Radeon 9200 PRO (RV280), which Tiger's ATIRadeon9700.kext will recognize
- * and attach to. We emulate only the registers the driver actually touches.
+ * The code began as a Radeon 9200 (RV280) device.  That model is still
+ * here: ppc-mac-gpu is the parent type, ati-radeon-9700 builds on its
+ * register model, and the R200 3D paths serve the parent.
  *
- * Host targets: Intel macOS + Apple Silicon macOS (both via Metal or SW).
- * Guest targets: Mac OS X Tiger 10.4.11 PPC, Leopard 10.5 PPC.
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * This file contains the PCI device model, MMIO register handlers,
- * VRAM management, CRTC mode tracking, interrupt generation, and
- * display surface hookup. All code is pure C with no platform dependencies.
- *
- * Copyright (c) 2024
+ * Copyright (c) 2024 and later, the authors.  Upstream's notice reads
+ * "Copyright (c) 2024" and names no holder.  Authors, by the commits and
+ * the sources they come from:
+ *   Spartan0285 (PowerEmu, the RV280 card)
+ *   linuxkid473 (poweremu-qemu, the R300)
+ *   Steven Troughton-Smith
+ *   Matthew Deaves
  *
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
  * See the COPYING file in the top-level directory.
@@ -77,36 +82,31 @@ static BlitPathStats g_blit_stats;
  * reverse-engineered and several of them do real per-draw work (CRC scans,
  * VRAM probes, register audits), so they stay off unless asked for.
  */
-/*
- * TRACE_ON(name): whether trace variable name is set. Each call site keeps
- * its answer and asks getenv() again only after `qom-set ... trace` has
- * changed something (g_trace_gen), because several of these sit on paths
- * that run for every MMIO read, write-back or vertex, and getenv() walks
- * the whole environment.
- */
-static unsigned g_trace_gen = 1;
-#define TRACE_ON(name) ({                                   \
-    static unsigned trace_gen_;                             \
-    static bool trace_on_;                                  \
-    if (trace_gen_ != g_trace_gen) {                        \
-        trace_on_ = getenv(name) != NULL;                   \
-        trace_gen_ = g_trace_gen;                           \
-    }                                                       \
-    trace_on_;                                              \
-})
+const char *ppcmac_switch_value[PPCMAC_SWITCH_COUNT];
+
+/* Once, however often it is asked for: the card's switches. */
+static void ppcmac_switches_read(void)
+{
+    static bool done;
+
+    for (int i = 0; !done && i < PPCMAC_SWITCH_COUNT; i++) {
+        ppcmac_switch_value[i] = g_strdup(getenv(ppc_mac_gpu_switches[i].name));
+    }
+    done = true;
+}
 
 static bool gpu_diag_on(void)
 {
     static int on = -1;
 
     if (on < 0) {
-        on = getenv("PPCGPU_DIAG") != NULL;
+        on = PPCMAC_SW(DIAG) != NULL;
     }
     return on;
 }
 
 /*
- * Bring-up output: nothing unless PPCGPU_DIAG is set.  A healthy session
+ * Bring-up output: nothing unless PPCMAC_DIAG is set.  A healthy session
  * writes only a few lines; failures are logged without the switch.
  */
 #define gpu_diag_printf(...) \
@@ -338,7 +338,7 @@ static void r200_perf_high(uint64_t end)
  * fences and register reads in the order the guest asked for, without any
  * new ordering rules to get wrong.
  *
- * Off by default: PPCGPU_ASYNC_DRAW=1 turns it on. A threading fault in a
+ * Off by default: PPCMAC_ASYNC_DRAW=1 turns it on. A threading fault in a
  * device model is the kind that corrupts rarely rather than failing
  * cleanly, so this does not become the default until it has been measured
  * and lived with.
@@ -367,7 +367,7 @@ static bool r200_async_enabled(void)
     static int on = -1;
 
     if (on < 0) {
-        const char *e = getenv("PPCGPU_ASYNC_DRAW");
+        const char *e = PPCMAC_SW(ASYNC_DRAW);
         on = e && e[0] == '1';
     }
     return on;
@@ -522,7 +522,7 @@ static void r200_flush_at(PPCMacGPUState *s, uint32_t why)
         }
         if (did) {
             r200_flush_why[MIN(why, (uint32_t)ARRAY_SIZE(r200_flush_why) - 1)]++;
-            if (++r200_flush_total % 1000 == 0 && TRACE_ON("PPCGPU_RATE")) {
+            if (++r200_flush_total % 1000 == 0 && PPCMAC_ON(RATE)) {
                 GString *g = g_string_new("ppc-mac-gpu r200: flush causes:");
                 for (int k = 0; k < 5; k++) {
                     uint32_t best = 0;
@@ -598,7 +598,7 @@ static int g_seq_log_enabled = -1;
  * the rectangle those copies cover.
  *
  * This watches those copies and keeps a list.  It is only a reader: nothing
- * here changes what is drawn.  PPCGPU_WINDOWS=1 turns it on, and the list
+ * here changes what is drawn.  PPCMAC_WINDOWS=1 turns it on, and the list
  * is printed whenever it settles.
  *
  * A window is redrawn in bursts: a run of copies close together, then
@@ -739,7 +739,7 @@ static void pe_window_saw_blit(uint32_t surface, uint32_t pitch,
                                uint32_t x, uint32_t y, uint32_t w, uint32_t h,
                                uint32_t scr_w, uint32_t scr_h)
 {
-    const char *on = getenv("PPCGPU_WINDOWS");
+    const char *on = PPCMAC_SW(WINDOWS);
     if (!on || !w || !h) {
         return;
     }
@@ -817,7 +817,7 @@ static void pe_window_saw_blit(uint32_t surface, uint32_t pitch,
 static void G_GNUC_PRINTF(1, 2) seq_log(const char *fmt, ...)
 {
     if (g_seq_log_enabled < 0) {
-        const char *e = getenv("PPCGPU_SEQ_LOG");
+        const char *e = PPCMAC_SW(SEQ_LOG);
         g_seq_log_enabled = e && e[0] != '0';
     }
     if (!g_seq_log_enabled) {
@@ -842,7 +842,7 @@ static void G_GNUC_PRINTF(1, 2) seq_log(const char *fmt, ...)
 static void G_GNUC_PRINTF(2, 3) blit_path_log(const char *path, const char *fmt, ...)
 {
     static FILE *f = NULL;
-    if (!TRACE_ON("PPCGPU_BLIT_LOG")) {
+    if (!PPCMAC_ON(BLIT_LOG)) {
         return;
     }
     if (!f) {
@@ -1048,7 +1048,7 @@ static bool gpu_verify_fetch(void)
     static int on = -1;
 
     if (on < 0) {
-        const char *e = getenv("PPCGPU_VERIFY_FETCH");
+        const char *e = PPCMAC_SW(VERIFY_FETCH);
         on = e && e[0] == '1';
     }
     return on;
@@ -1059,19 +1059,19 @@ static bool gpu_debug_enabled(void)
     static int enabled = -1;
 
     if (enabled < 0) {
-        const char *e = getenv("PPCGPU_DEBUG_LOG");
+        const char *e = PPCMAC_SW(DEBUG_LOG);
         enabled = e && e[0] == '1';
     }
     return enabled;
 }
 
-/* PPCGPU_VP=0 puts vertex programs aside, for comparing against the
+/* PPCMAC_VP=0 puts vertex programs aside, for comparing against the
  * fixed-function path when a program draws something unexpected. */
 static bool gpu_vp_disabled(void)
 {
     static int off = -1;
     if (off < 0) {
-        const char *e = getenv("PPCGPU_VP");
+        const char *e = PPCMAC_SW(VP);
         off = e && e[0] == '0';
     }
     return off;
@@ -1079,12 +1079,12 @@ static bool gpu_vp_disabled(void)
 
 static void G_GNUC_PRINTF(1, 2) gpu_debug_log(const char *fmt, ...)
 {
-    /* Per-access debug log: opt-in (PPCGPU_DEBUG_LOG=1).  It writes and
+    /* Per-access debug log: opt-in (PPCMAC_DEBUG_LOG=1).  It writes and
      * flushes a line for every register access, which on its own costs a
      * large share of guest graphics performance. */
     static int enabled = -1;
     if (enabled < 0) {
-        const char *e = getenv("PPCGPU_DEBUG_LOG");
+        const char *e = PPCMAC_SW(DEBUG_LOG);
         enabled = e && e[0] == '1';
     }
     if (!enabled) {
@@ -1506,7 +1506,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
 
     /* Phase D — Post-present tile range check: sample the window texture
      * range every 200 frames (after boot) to detect late population by
-     * direct guest CPU writes.  Bring-up diagnostic: PPCGPU_DIAG. */
+     * direct guest CPU writes.  Bring-up diagnostic: PPCMAC_DIAG. */
     if (gpu_diag_on()) {
         static int phase_d_frame = 0;
         phase_d_frame++;
@@ -1627,7 +1627,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
      *
      * We scan MULTIPLE potential RT offsets since the compositor
      * offset varies per session (0x300000, 0x900000, 0x940000, etc.)
-     * Bring-up diagnostic: PPCGPU_DIAG.
+     * Bring-up diagnostic: PPCMAC_DIAG.
      */
     if (gpu_diag_on()) {
         static uint32_t trap_frame = 0;
@@ -1767,7 +1767,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
      * it's NOT running.
      *
      * Also sample at the OLD position for comparison.
-     * Bring-up diagnostic: PPCGPU_DIAG.
+     * Bring-up diagnostic: PPCMAC_DIAG.
      */
     if (gpu_diag_on() && s->renderer && s->renderer->get_drag_state) {
         static uint32_t prev_diag_ox = 0, prev_diag_oy = 0;
@@ -1886,7 +1886,7 @@ static const GraphicHwOps ppc_mac_gpu_gfx_ops = {
  * CP command completion by polling a VRAM location.
  * ======================================================================== */
 
-/* For PPCGPU_PM4_DUMP, further down */
+/* For PPCMAC_PM4_DUMP, further down */
 static FILE *pm4_dump_file(void);
 static void pm4_wrote(uint64_t phys, uint32_t len, const char *who);
 
@@ -1894,7 +1894,7 @@ static void pm4_wrote(uint64_t phys, uint32_t len, const char *who);
 enum {                          /* who wants an address */
     XK_COMMAND, XK_DATA, XK_BLIT, XK_SCRATCH, XK_RPTR, XK_QUERY, XK_N
 };
-enum {                          /* the order PPCGPU_XLAT=old keeps */
+enum {                          /* the order PPCMAC_XLAT=old keeps */
     XO_AGP_FIRST, XO_AIC_FIRST, XO_AIC_ONLY, XO_AGP_ONLY
 };
 static uint64_t xlat_failed[XK_N];
@@ -1940,10 +1940,10 @@ static void ppc_mac_gpu_scratch_writeback_val(PPCMacGPUState *s, int reg_idx,
      * big-endian, so a number like 2200 arrived as 0x98080000: read as a
      * signed difference, permanently "not yet".  Either fault alone leaves
      * a program waiting for ever while everything else looks healthy.
-     * POWEREMU_WB_BE=1 restores the old order for comparison.
+     * PPCMAC_WB_BE=1 restores the old order for comparison.
      */
     uint32_t fb_base = (s->regs.mc_fb_location & 0xFFFF) << 16;
-    uint32_t wire_val = TRACE_ON("POWEREMU_WB_BE") ? cpu_to_be32(wb_val)
+    uint32_t wire_val = PPCMAC_ON(WB_BE) ? cpu_to_be32(wb_val)
                                                  : cpu_to_le32(wb_val);
 
     if (ppc_mac_gpu_translate(s, wb_addr, &phys, XK_SCRATCH,
@@ -1990,7 +1990,7 @@ static void ppc_mac_gpu_rptr_writeback(PPCMacGPUState *s)
      * Ignoring it turns RPTR 0x7f8 into 0xf8070000; the driver sees zero
      * free slots and stops submitting once the ring first fills.
      */
-    uint32_t wire_val = TRACE_ON("POWEREMU_WB_BE")
+    uint32_t wire_val = PPCMAC_ON(WB_BE)
         ? cpu_to_be32(s->regs.cp_rb_rptr)
         : cpu_to_le32(radeon_rptr_writeback_word(s->regs.cp_rb_rptr,
                                                s->regs.cp_rb_rptr_addr & 3));
@@ -2119,7 +2119,7 @@ static void r200_scratch_write(PPCMacGPUState *s, int idx, uint32_t val)
         r200_agp_tc_flush();       /* only the card's own GART can remap */
     }
     /*
-     * Fence modes (PPCGPU_ASYNC_FENCE): 0 synchronous, 1 deferred, 2 (default)
+     * Fence modes (PPCMAC_ASYNC_FENCE): 0 synchronous, 1 deferred, 2 (default)
      * hybrid.  The guest driver polls a fence once and otherwise sleeps with
      * ~10 ms granularity, so the desktop compositor - which fences small
      * batches and waits on them at once - wants the fence done immediately
@@ -2133,7 +2133,7 @@ static void r200_scratch_write(PPCMacGPUState *s, int idx, uint32_t val)
     static int fence_mode = -1;
     static int nowait;
     if (fence_mode < 0) {
-        const char *e = getenv("PPCGPU_ASYNC_FENCE");
+        const char *e = PPCMAC_SW(ASYNC_FENCE);
         fence_mode = e ? (e[0] == '1' ? 1 : e[0] == '0' ? 0 : 2) : 2;
     }
     bool sync_fences = fence_mode == 0;
@@ -2188,7 +2188,7 @@ static void r200_scratch_write(PPCMacGPUState *s, int idx, uint32_t val)
              */
             static int wait_us = -1;
             if (wait_us < 0) {
-                const char *w = getenv("PPCGPU_FENCE_WAIT_US");
+                const char *w = PPCMAC_SW(FENCE_WAIT_US);
                 wait_us = w ? atoi(w) : 250;
             }
             int64_t deadline = g_get_monotonic_time() + wait_us;
@@ -2220,7 +2220,7 @@ static void r200_scratch_write(PPCMacGPUState *s, int idx, uint32_t val)
 /*
  * R300 (ati-radeon-9700) type-3 packets: 3D_LOAD_VBPNTR and the three draw
  * packets go to the R300 pipeline (hw/display/r300/); everything else takes
- * the common path.  With $R300_DUMP set, the 3D state at the first draws
+ * the common path.  With $PPCMAC_R300_DUMP set, the 3D state at the first draws
  * (and every 1000th) is written out for reverse engineering.
  */
 static uint8_t *r200_agp_page(PPCMacGPUState *s, uint32_t gpu_addr);
@@ -2287,7 +2287,7 @@ static bool r300_write_raw(PPCMacGPUState *s, uint32_t gpu_addr,
  * The scratch part therefore has to hold what the guest holds before the
  * draw, or the copy puts the scratch's old bytes (zeros, another buffer's
  * pixels) over everything the draw left alone, also beyond a buffer lower
- * than the scissor.  PPCGPU_RT_LOAD=0 goes back to that, for comparison.
+ * than the scissor.  PPCMAC_RT_LOAD=0 goes back to that, for comparison.
  * The page cache is emptied: a page mapped anew since the last fence must
  * not be written where it used to be.
  */
@@ -2297,7 +2297,7 @@ static bool r300_gart_rt_load(PPCMacGPUState *s, uint32_t gpu_addr,
     static int on = -1;
 
     if (on < 0) {
-        const char *e = getenv("PPCGPU_RT_LOAD");
+        const char *e = PPCMAC_SW(RT_LOAD);
         on = !(e && e[0] == '0');
     }
     r200_agp_tc_flush();
@@ -2536,7 +2536,7 @@ static void r300_warn_once(const char *what, const char *detail)
     }
 }
 
-/* $R300_DRAWLOG: one line per draw (and per other type-3 packet) with the
+/* $PPCMAC_R300_DRAWLOG: one line per draw (and per other type-3 packet) with the
  * state that decides depth, culling, tiling and texturing; capped. */
 static FILE *r300_drawlog(void)
 {
@@ -2545,7 +2545,7 @@ static FILE *r300_drawlog(void)
     static unsigned lines;
 
     if (!init) {
-        const char *p = getenv("R300_DRAWLOG");
+        const char *p = PPCMAC_SW(R300_DRAWLOG);
         init = 1;
         f = p ? fopen(p, "w") : NULL;
     }
@@ -3215,7 +3215,7 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
         }
         static int sync_each = -1;
         if (sync_each < 0) {
-            sync_each = getenv("R300_SYNC") != NULL;   /* debug: no batching */
+            sync_each = PPCMAC_SW(R300_SYNC) != NULL;   /* debug: no batching */
         }
         r200_rate.gpu_vs += pkt.vs_msl != NULL;
         if (rt_via_gart &&
@@ -3235,7 +3235,7 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
                 s->renderer->flush_r200(s->renderer_opaque);
             }
             /*
-             * Debug ($R300_DUMP): after a present that samples an
+             * Debug ($PPCMAC_R300_DUMP): after a present that samples an
              * off-screen buffer X (a drag frame), save X after each of the
              * next 60 draws into it, with the draw's state, to find the
              * draw that damages it.
@@ -3256,7 +3256,7 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
                     FILE *f;
                     s->renderer->flush_r200(s->renderer_opaque);
                     snprintf(path, sizeof(path), "%s.step%02u_p%u_h%u.bin",
-                             getenv("R300_DUMP"), step, pkt.rt_pitch * pkt.rt_bpp,
+                             PPCMAC_SW(R300_DUMP), step, pkt.rt_pitch * pkt.rt_bpp,
                              pkt.rt_height);
                     if ((f = fopen(path, "wb"))) {
                         fwrite(vram + pkt.rt_gpu_addr, 1,
@@ -3300,7 +3300,7 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
                     FILE *f;
                     s->renderer->flush_r200(s->renderer_opaque);
                     snprintf(path, sizeof(path), "%s.%02d.tex_%06x_%ux%u_p%u.bin",
-                             getenv("R300_DUMP"), reads / 150, pkt.tex[0].gpu_addr,
+                             PPCMAC_SW(R300_DUMP), reads / 150, pkt.tex[0].gpu_addr,
                              pkt.tex[0].width, pkt.tex[0].height,
                              pkt.tex[0].pitch_bytes);
                     if ((f = fopen(path, "wb"))) {
@@ -3309,7 +3309,7 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
                         fclose(f);
                     }
                     snprintf(path, sizeof(path), "%s.%02d.screen_p%u_h%u.bin",
-                             getenv("R300_DUMP"), reads / 150, pkt.rt_pitch * pkt.rt_bpp,
+                             PPCMAC_SW(R300_DUMP), reads / 150, pkt.rt_pitch * pkt.rt_bpp,
                              pkt.rt_height);
                     if ((f = fopen(path, "wb"))) {
                         fwrite(vram, 1, (size_t)pkt.rt_pitch * pkt.rt_bpp * pkt.rt_height, f);
@@ -3325,7 +3325,7 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
                  * guest's real GART/AGP address now that the draw has
                  * landed. flush_r200 first: draw_r300 above may just have
                  * enqueued Metal work rather than run it synchronously
-                 * (see R300_SYNC), and this buffer isn't display-scanned-out
+                 * (see PPCMAC_R300_SYNC), and this buffer isn't display-scanned-out
                  * VRAM that some later, ordinary flush would catch for us.
                  */
                 if (s->renderer->flush_r200) {
@@ -3385,7 +3385,7 @@ static bool ppc_mac_gpu_r300_packet3(PPCMacGPUState *s, uint32_t opcode,
         fprintf(s->r3_dump, "\n");
         fflush(s->r3_dump);
     }
-    /* Only into an R300_DUMP file: on stderr this was up to 40000
+    /* Only into an PPCMAC_R300_DUMP file: on stderr this was up to 40000
      * unbuffered writes, one per packet, in every normal run. */
     if (s->r3_dump && s->r3->draws && s->r3_trace_lines < 40000) {
         s->r3_trace_lines++;
@@ -3775,7 +3775,7 @@ static bool ppc_mac_gpu_xlat_old(void)
     static int old = -1;
 
     if (old < 0) {
-        const char *e = getenv("PPCGPU_XLAT");
+        const char *e = PPCMAC_SW(XLAT);
         old = e && !strcmp(e, "old");
     }
     return old;
@@ -3792,7 +3792,7 @@ static bool ppc_mac_gpu_in_location(uint32_t loc, uint32_t addr)
  * aperture (MC_AGP_LOCATION) goes through the bridge's table, the PCI GART
  * aperture (AIC_LO..AIC_HI) through the card's, and anything else is not
  * translated.  A range whose table has no entry does not try the other one.
- * PPCGPU_XLAT=old: each caller's former "one table, then the other".
+ * PPCMAC_XLAT=old: each caller's former "one table, then the other".
  * Returns the table used, "aic" or "agp", or NULL with *phys_addr unset.
  */
 static const char *ppc_mac_gpu_translate_traced(PPCMacGPUState *s,
@@ -3934,7 +3934,7 @@ static uint32_t *ppc_mac_gpu_read_ib_via_gart(PPCMacGPUState *s,
 /*
  * How the guest actually talks to us.  A paravirtual device would replace
  * trapping register accesses with commands in shared memory, so measuring
- * the split says what such a rewrite could win.  PPCGPU_TRAFFIC=1 prints it
+ * the split says what such a rewrite could win.  PPCMAC_TRAFFIC=1 prints it
  * once a second.
  */
 static struct {
@@ -3949,7 +3949,7 @@ static bool r200_traffic_on(void)
     static int on = -1;
 
     if (on < 0) {
-        on = getenv("PPCGPU_TRAFFIC") != NULL;
+        on = PPCMAC_SW(TRAFFIC) != NULL;
     }
     return on;
 }
@@ -4072,10 +4072,10 @@ static uint32_t r200_datatype_bpp(uint32_t dt)
 
 static inline uint32_t gmc_dst_bpp(uint32_t gmc)
 {
-    /* POWEREMU_TEX_TRACE: each 2D pixel format the guest asks for, once,
+    /* PPCMAC_TEX_TRACE: each 2D pixel format the guest asks for, once,
      * to find where a program's video frames really go (Halo's logos come
      * out green and magenta, and they are not 3D textures). */
-    if (TRACE_ON("POWEREMU_TEX_TRACE")) {
+    if (PPCMAC_ON(TEX_TRACE)) {
         static uint32_t seen_2d;
         uint32_t dt = (gmc >> 8) & 0xF;
         if (!(seen_2d & (1u << dt))) {
@@ -4276,7 +4276,7 @@ static int mc_register_tiled_surface(PPCMacGPUState *s,
                                       const char *label)
 {
     /*
-     * Debug toggle: PPCGPU_NO_TILING=1 disables the MC tiling swizzle
+     * Debug toggle: PPCMAC_NO_TILING=1 disables the MC tiling swizzle
      * entirely, so every VRAM access is treated as linear.  Used to test
      * whether the PITCH_OFFSET bit-30 "macro tile" interpretation is
      * actually correct — the guest addresses one base (0x300000) with a
@@ -4285,10 +4285,10 @@ static int mc_register_tiled_surface(PPCMacGPUState *s,
      */
     static int no_tiling = -1;
     if (no_tiling < 0) {
-        const char *e = getenv("PPCGPU_NO_TILING");
+        const char *e = PPCMAC_SW(NO_TILING);
         no_tiling = (e && *e == '1') ? 1 : 0;
         if (no_tiling) {
-            fprintf(stderr, "[MC_TILING] disabled by PPCGPU_NO_TILING=1 — "
+            fprintf(stderr, "[MC_TILING] disabled by PPCMAC_NO_TILING=1 — "
                             "all VRAM treated as linear\n");
         }
     }
@@ -5924,7 +5924,7 @@ static bool r200_direct_enabled(void)
 {
     static int enabled = -1;
     if (enabled < 0) {
-        const char *e = getenv("PPCGPU_R200_DIRECT");
+        const char *e = PPCMAC_SW(R200_DIRECT);
         enabled = !(e && e[0] == '0');
     }
     return enabled;
@@ -6144,7 +6144,7 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
      * YUV 4:2:2 (the backend applies it).  VRAM already holds the CPU's
      * byte order, which is what 16/32-bit texel decoding expects. */
     t->swap = offset & 3;
-    if (TRACE_ON("POWEREMU_TEX_TRACE")) {          /* every texture format, once */
+    if (PPCMAC_ON(TEX_TRACE)) {          /* every texture format, once */
         static uint32_t seen_tex;
         if (t->format < 32 && !(seen_tex & (1u << t->format))) {
             seen_tex |= 1u << t->format;
@@ -6152,9 +6152,9 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
                     t->format, format, t->width, t->height, offset);
         }
     }
-    /* POWEREMU_YUV_TRACE: what a YUV texture really holds, to tell the
+    /* PPCMAC_YUV_TRACE: what a YUV texture really holds, to tell the
      * 4:2:2 orderings apart (Tiger's welcome movie vs Halo's logos). */
-    if ((t->format == 10 || t->format == 11) && TRACE_ON("POWEREMU_YUV_TRACE")) {
+    if ((t->format == 10 || t->format == 11) && PPCMAC_ON(YUV_TRACE)) {
         static int yuv_raw_logged;
         if (yuv_raw_logged++ < 12) {
             uint32_t o = offset & ~0x1Fu;
@@ -6210,9 +6210,9 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
             gpu_dlog("ppc-mac-gpu r200: AGP texture %ux%u fmt %u at 0x%08x\n",
                      t->width, t->height, t->format, offset);
         }
-        /* POWEREMU_YUV_TRACE: the frame's own bytes, from the middle row,
+        /* PPCMAC_YUV_TRACE: the frame's own bytes, from the middle row,
          * which say which 4:2:2 order a program really uses. */
-        if ((t->format == 10 || t->format == 11) && TRACE_ON("POWEREMU_YUV_TRACE")) {
+        if ((t->format == 10 || t->format == 11) && PPCMAC_ON(YUV_TRACE)) {
             /* Log each new kind of frame, not just the first ones: a game
              * plays several videos and only some come out wrong. */
             static uint64_t last_kind;
@@ -6347,7 +6347,7 @@ static void r200_light_vertex(PPCMacGPUState *s, const float p_eye[4],
                 static int spot_logged;
                 static int spotlog = -1;
                 if (spotlog < 0) {
-                    spotlog = getenv("PPCGPU_SPOTLOG") != NULL;
+                    spotlog = PPCMAC_SW(SPOTLOG) != NULL;
                 }
                 if (spotlog && spot_logged < 8) {
                     spot_logged++;
@@ -6598,7 +6598,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
     if (vertex_program) {
         static uint32_t last_cntl[2];
         uint32_t c1 = R3D(0x22D0), c2 = R3D(0x22D4);
-        if ((c1 != last_cntl[0] || c2 != last_cntl[1]) && TRACE_ON("POWEREMU_VP_TRACE")) {
+        if ((c1 != last_cntl[0] || c2 != last_cntl[1]) && PPCMAC_ON(VP_TRACE)) {
             uint32_t first = c1 & 0x3FF, last = (c1 >> 20) & 0x3FF;
             last_cntl[0] = c1; last_cntl[1] = c2;
             fprintf(stderr, "ppc-mac-gpu vp inputs: fmt0=0x%08x fmt1=0x%08x arrays=%u "
@@ -6782,7 +6782,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
      * for the named attributes; the colour slots carry a program's own
      * attributes (Halo keeps bone indices and weights there) and which
      * input each lands in is the driver's business, not the format's.
-     * PPCGPU_VP_MAP picks between the orders while that is settled:
+     * PPCMAC_VP_MAP picks between the orders while that is settled:
      * 0 (default) 2,3,4,5 -- what the Linux driver documents
      * 1           4,5,2,3      2  5,4,2,3      3  3,2,5,4
      */
@@ -6799,7 +6799,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
      * colour slots always feed inputs 2 and 3 (its bone indices and
      * weights), and any earlier slots feed 5 and 4, highest first.  With
      * two slots that is the plain 2, 3 its interface draws want.
-     * PPCGPU_VP_MAP=0 goes back to the plain order throughout.
+     * PPCMAC_VP_MAP=0 goes back to the plain order throughout.
      */
     {
         int colour_slot[4], ncolour = 0;
@@ -6808,7 +6808,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                 colour_slot[ncolour++] = 4 + c;
             }
         }
-        const char *e = getenv("PPCGPU_VP_MAP");
+        const char *e = PPCMAC_SW(VP_MAP);
         /* 0 plain, 1 highest slot first, 2 lowest first -- 2 is what makes
          * Halo's sky come out right, and is the default. */
         int mode = e ? atoi(e) : 2;
@@ -6900,7 +6900,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                         stream[sn + i] = ldl_be_p(p + i * 4);
                     }
                     /*
-                     * PPCGPU_VERIFY_FETCH=1 runs the old path as well and
+                     * PPCMAC_VERIFY_FETCH=1 runs the old path as well and
                      * reports any disagreement. Wrong vertex data does not
                      * crash; it draws something slightly wrong, which is far
                      * harder to attribute later than a loud complaint now.
@@ -7059,7 +7059,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                 st.out_tex[t][3] = 1.0f;
             }
             ppc_mac_gpu_vp_run(&st, vp_prog, vp_count);
-            if (TRACE_ON("POWEREMU_VP_TRACE")) {
+            if (PPCMAC_ON(VP_TRACE)) {
                 static int shown; static uint32_t shown_for;
                 if (vp_count != shown_for) { shown_for = vp_count; shown = 0; }
                 if (shown++ < 3) {
@@ -7382,7 +7382,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
 
     static int texlog = -1;
     if (texlog < 0) {
-        texlog = getenv("PPCGPU_TEXLOG") != NULL;
+        texlog = PPCMAC_SW(TEXLOG) != NULL;
     }
     if (texlog) {
         /* Debug: log each texture unit whose parameters or leading texels
@@ -7418,7 +7418,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                     texseen[j].off = u->offset; texseen[j].key = key; texseen[j].crc = crc;
                 }
                 static int ndump;
-                if (TRACE_ON("PPCGPU_TEXDUMP") && ndump < 600 &&
+                if (PPCMAC_ON(TEXDUMP) && ndump < 600 &&
                     (u->format != 6 || u->host_data) &&
                     u->pitch * u->height <= 4 * 1024 * 1024 &&
                     (u->host_data || u->offset + (uint64_t)u->pitch * u->height
@@ -7445,11 +7445,11 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
     }
 
     {
-        /* PPCGPU_TRACETEX=<hex offset>: full state of draws sampling it. */
+        /* PPCMAC_TRACETEX=<hex offset>: full state of draws sampling it. */
         static int tf = -2, tw, th, tagp;  /* "fmt:w:h[:agp]" */
         static int traced;
         if (tf == -2) {
-            const char *e = getenv("PPCGPU_TRACETEX");
+            const char *e = PPCMAC_SW(TRACETEX);
             tf = -1;
             if (e && sscanf(e, "%d:%d:%d", &tf, &tw, &th) != 3) {
                 tf = -1;
@@ -7893,14 +7893,14 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
  * Process a stream of PM4 packets from a pre-read buffer.
  * Used by both IB execution and ring buffer processing.
  */
-/* $R300_RINGDUMP=path: every PM4 packet (header and body) and IB, capped. */
+/* $PPCMAC_R300_RINGDUMP=path: every PM4 packet (header and body) and IB, capped. */
 static FILE *r300_ringdump(void)
 {
     static FILE *f;
     static int init;
 
     if (!init) {
-        const char *p = getenv("R300_RINGDUMP");
+        const char *p = PPCMAC_SW(R300_RINGDUMP);
         init = 1;
         f = p ? fopen(p, "w") : NULL;
     }
@@ -8361,7 +8361,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 /* Diagnostic: comprehensive BITBLT_MULTI logging */
                 {
                     static int bbm_log = 0;
-                    if (TRACE_ON("PPCGPU_BLIT_LOG") && bbm_log < 200) {
+                    if (PPCMAC_ON(BLIT_LOG) && bbm_log < 200) {
                         FILE *f = fopen("/tmp/gpu_blit_diag.txt", "a");
                         if (f) {
                             /* Raw PM4 dwords */
@@ -8906,7 +8906,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 /* Log PAINT_MULTI diagnostics */
                 {
                     static int paint_log = 0;
-                    if (TRACE_ON("PPCGPU_BLIT_LOG") && paint_log < 50) {
+                    if (PPCMAC_ON(BLIT_LOG) && paint_log < 50) {
                         FILE *f2 = fopen("/tmp/gpu_blit_diag.txt", "a");
                         if (f2) {
                             fprintf(f2, "\n=== PAINT[%d] gmc=0x%08x rop=0x%02x "
@@ -9646,7 +9646,7 @@ static void ppc_mac_gpu_dump_ib_lost_diag(PPCMacGPUState *s,
  * the preceding IB for diagnosis without changing packet framing.
  */
 /*
- * PPCGPU_PM4_DUMP=file: what is needed to say why a command buffer did not
+ * PPCMAC_PM4_DUMP=file: what is needed to say why a command buffer did not
  * parse.  The log gets a summary of each such buffer without its contents
  * (where it lies, which table mapped each page, its sum when the ring named
  * it and when it was carried out, and the device's own last write to the
@@ -9679,7 +9679,7 @@ static FILE *pm4_dump_file(void)
     static bool init;
 
     if (!init) {
-        const char *p = getenv("PPCGPU_PM4_DUMP");
+        const char *p = PPCMAC_SW(PM4_DUMP);
         init = true;
         f = p ? fopen(p, "w") : NULL;
     }
@@ -9975,7 +9975,7 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
      * too low, most IBs would start with what's actually the tail of
      * whatever precedes them in memory -- usually the previous IB's type-2
      * NOP padding (0x80000000), so this should show mostly NOPs at [0] if
-     * the hypothesis holds, real headers if it doesn't. With PPCGPU_DIAG,
+     * the hypothesis holds, real headers if it doesn't. With PPCMAC_DIAG,
      * logged for every IB (not just deferred ones).
      */
     if (gpu_diag_on()) {
@@ -10505,12 +10505,12 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
     uint64_t val = 0;
 
     /*
-     * POWEREMU_STALL_TRACE: the last register accesses before the guest
+     * PPCMAC_STALL_TRACE: the last register accesses before the guest
      * stops drawing.  A game that renders and then sits there is waiting
      * for something; this says what it touched on the way in, and what it
      * keeps touching while stuck.
      */
-    if (TRACE_ON("POWEREMU_STALL_TRACE")) {
+    if (PPCMAC_ON(STALL_TRACE)) {
         static struct { uint32_t addr, val; bool wr; } ring[256];
         static unsigned n;
         static int64_t last_draw_seen;
@@ -10606,12 +10606,12 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
     }
 
     /*
-     * POWEREMU_POLL_TRACE: which registers the guest reads over and over.
+     * PPCMAC_POLL_TRACE: which registers the guest reads over and over.
      * A program waiting on the card sits in a loop reading one of them, and
      * this says which -- Halo's title screen draws and then stops, with its
      * sound looping, so something it waits for never arrives.
      */
-    if (TRACE_ON("POWEREMU_POLL_TRACE")) {
+    if (PPCMAC_ON(POLL_TRACE)) {
         static uint32_t count[0x4000 / 4];
         static int64_t next_report;
         int64_t now = qemu_clock_get_ms(QEMU_CLOCK_REALTIME);
@@ -11026,7 +11026,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
          * is -- but reporting zero here stops Mac OS X booting: the
          * driver's engine bring-up waits for these counts to become
          * non-zero, and hangs at the grey Apple with no spinner if they
-         * never do.  So the counts stay as they were, and PPCGPU_CSQ=idle
+         * never do.  So the counts stay as they were, and PPCMAC_CSQ=idle
          * reports an empty queue for anyone chasing a driver that waits
          * for the queue to drain instead.
          */
@@ -11039,13 +11039,13 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
          * after something is submitted, empty on the reads after that.
          * A driver waiting for the queue to drain now gets its answer,
          * which is what left Halo waiting for ever.
-         * PPCGPU_CSQ=busy keeps the old always-busy reply, =idle always
+         * PPCMAC_CSQ=busy keeps the old always-busy reply, =idle always
          * reports empty.
          */
         {
             static int mode = -1;
             if (mode < 0) {
-                const char *e = getenv("PPCGPU_CSQ");
+                const char *e = PPCMAC_SW(CSQ);
                 mode = (e && !strcmp(e, "busy")) ? 1
                      : (e && !strcmp(e, "idle")) ? 2 : 0;
             }
@@ -11143,7 +11143,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
     case R200_SCRATCH_REG0 ... R200_SCRATCH_REG5: {
         int scratch_idx = (addr - R200_SCRATCH_REG0) / 4;
         val = s->regs.scratch_reg[scratch_idx];
-        if (TRACE_ON("POWEREMU_FENCE_TRACE")) {
+        if (PPCMAC_ON(FENCE_TRACE)) {
             static uint32_t last[6] = { 0xFFFFFFFF }; static int n;
             if (val != last[scratch_idx] && n++ < 40) {
                 last[scratch_idx] = val;
@@ -11551,7 +11551,7 @@ static void ppc_mac_gpu_tcl_port_write(PPCMacGPUState *s, hwaddr addr,
         s->regs.tcl_scalar_stride = (val >> 16) & 0xff;
         break;
     case 0x220C:    /* SE_TCL_SCALAR_DATA_REG */
-        if (TRACE_ON("POWEREMU_VP_TRACE")) {
+        if (PPCMAC_ON(VP_TRACE)) {
             static uint8_t seen_scalar[0x200];
             uint32_t sa = s->regs.tcl_scalar_addr & 0x1ff;
             if (!seen_scalar[sa]) {
@@ -12127,6 +12127,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
     }
     case R200_CP_ME_CNTL: {
         /*
+         *
          * qemu#1: WPTR writes made while ME_HALT was set are stored
          * (cp_rb_wptr advances) but never dispatched -- the WPTR handler
          * above only calls ppc_mac_gpu_process_ring_buffer() when the
@@ -12674,7 +12675,7 @@ static void r300_ap1_write(void *opaque, hwaddr addr, uint64_t val,
     r300_ap1_note(s, addr, true, m);
 }
 
-/* $R300_SURFWATCH: while SURFACE0 covers a range, trap aperture 0 over it
+/* $PPCMAC_R300_SURFWATCH: while SURFACE0 covers a range, trap aperture 0 over it
  * and log what the CPU reads and writes (e.g. glReadPixels readbacks). */
 static uint64_t r300_watch_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -12834,7 +12835,7 @@ static void r300_surfwatch_update(PPCMacGPUState *s)
     uint32_t lo = s->r300_surf[1], hi = s->r300_surf[2];
 
     if (enabled < 0) {
-        enabled = getenv("R300_SURFWATCH") != NULL;
+        enabled = PPCMAC_SW(R300_SURFWATCH) != NULL;
     }
     if (!enabled || !s->r300) {
         return;
@@ -13007,7 +13008,7 @@ static void ppc_mac_gpu_pm4_totals(void)
 }
 
 /*
- * PPCGPU_RATE: once a second.  Its own timer, on the host's clock, because
+ * PPCMAC_RATE: once a second.  Its own timer, on the host's clock, because
  * without a display nothing calls the display update.
  */
 static QEMUTimer *ppc_mac_gpu_rate_timer;
@@ -13040,6 +13041,7 @@ static void ppc_mac_gpu_rate(void *opaque)
 
 static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
 {
+    ppcmac_switches_read();
     PPCMacGPUState *s = PPC_MAC_GPU(dev);
     Object *obj = OBJECT(dev);
 
@@ -13047,7 +13049,7 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
     s->r300 = object_dynamic_cast(obj, TYPE_ATI_RADEON_9700) != NULL;
     s->r300_src_swap = 2;       /* plain copy until the driver says otherwise */
     if (s->r300) {
-        const char *dump = getenv("R300_DUMP");
+        const char *dump = PPCMAC_SW(R300_DUMP);
 
         s->r3 = g_new0(R300State, 1);
         s->r3_dump = dump ? fopen(dump, "w") : NULL;
@@ -13155,7 +13157,7 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
         totals_at_exit = true;
         atexit(ppc_mac_gpu_pm4_totals);
     }
-    if (TRACE_ON("PPCGPU_RATE") && !ppc_mac_gpu_rate_timer) {
+    if (PPCMAC_ON(RATE) && !ppc_mac_gpu_rate_timer) {
         ppc_mac_gpu_rate_timer = timer_new_ms(QEMU_CLOCK_REALTIME,
                                               ppc_mac_gpu_rate, NULL);
         ppc_mac_gpu_rate(NULL);
@@ -13544,14 +13546,13 @@ static const Property ppc_mac_gpu_properties[] = {
 /*
  * Turning a trace on while the machine is running.
  *
- * Every trace in this file asks getenv() at the point it prints, which
- * meant choosing them before the machine started and restarting to change
- * one's mind -- painful when the thing being chased takes ten minutes of
- * booting to reach.  Setting this property sets the environment variable,
- * so all of them can be switched from the monitor mid-flight:
+ * Switches read at realize would have to be chosen before the machine
+ * started -- painful when the thing being chased takes ten minutes of
+ * booting to reach.  Setting this property changes the value the card
+ * holds, so the live ones can be switched from the monitor mid-flight:
  *
- *   qom-set /machine/peripheral/gpu0 trace POWEREMU_TEX_TRACE
- *   qom-set /machine/peripheral/gpu0 trace -POWEREMU_TEX_TRACE
+ *   qom-set /machine/peripheral/gpu0 trace PPCMAC_TEX_TRACE
+ *   qom-set /machine/peripheral/gpu0 trace -PPCMAC_TEX_TRACE
  *
  * Only the names marked "live" in ppc_mac_gpu_switches.h are accepted: this
  * is a debugging handle, not a way to set the emulator's environment at large.
@@ -13566,9 +13567,13 @@ static void ppc_mac_gpu_set_trace(Object *obj, const char *value, Error **errp)
         name++;
     }
     const PPCMacGPUSwitch *sw = NULL;
+    size_t id = 0;
+
+    ppcmac_switches_read();
     for (size_t i = 0; i < ARRAY_SIZE(ppc_mac_gpu_switches); i++) {
         if (!g_strcmp0(name, ppc_mac_gpu_switches[i].name)) {
             sw = &ppc_mac_gpu_switches[i];
+            id = i;
         }
     }
     if (!sw) {
@@ -13580,14 +13585,10 @@ static void ppc_mac_gpu_set_trace(Object *obj, const char *value, Error **errp)
         error_setg(errp, "%s is read once: set it before QEMU starts", name);
         return;
     }
-    if (off) {
-        g_unsetenv(name);
-    } else {
-        g_setenv(name, "1", true);
-    }
+    /* What was read before stays allocated: a reader may still hold it. */
+    ppcmac_switch_value[id] = off ? NULL : "1";
     /* Logs that remember whether they were switched on have to be told. */
     g_seq_log_enabled = -1;
-    g_trace_gen++;
     fprintf(stderr, "ppc-mac-gpu: %s %s\n", name, off ? "off" : "on");
 }
 
@@ -13599,7 +13600,7 @@ static char *ppc_mac_gpu_get_trace(Object *obj, Error **errp)
     for (size_t i = 0; i < ARRAY_SIZE(ppc_mac_gpu_switches); i++) {
         const PPCMacGPUSwitch *sw = &ppc_mac_gpu_switches[i];
 
-        if (sw->live && getenv(sw->name)) {
+        if (sw->live && ppcmac_switch_value[i]) {
             g_string_append_printf(on, "%s%s", on->len ? " " : "", sw->name);
         }
     }

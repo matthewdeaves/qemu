@@ -383,7 +383,7 @@ static void whole_draw(const char *what, R300State *st, const uint32_t *pkt3, ui
     st->gpu_vs = true;
     CHECK(r300_draw_build(st, &arr, 0x35, pkt3, ndw, no_read, NULL, &gpu, &err),
           "%s gpu build: %s", what, err);
-    bool forced = getenv("R300_CPU_VS") != NULL;
+    bool forced = getenv("PPCMAC_R300_CPU_VS") != NULL;
     CHECK(forced ? gpu.vs_msl == NULL && gpu.verts != NULL : gpu.vs_msl != NULL,
           "%s: wrong vertex path (forced CPU=%d)", what, forced);
     if (forced) {
@@ -393,7 +393,7 @@ static void whole_draw(const char *what, R300State *st, const uint32_t *pkt3, ui
                   !memcmp(cpu.verts[i].v, gpu.verts[i].v, sizeof(cpu.verts[i].v)) &&
                   cpu.verts[i].aux[0] == gpu.verts[i].aux[0], "CPU vertex %u changed", i);
         }
-        printf("%s: R300_CPU_VS=1 selected interpreter, %u CPU vertices match\n", what, gpu.num_verts);
+        printf("%s: PPCMAC_R300_CPU_VS=1 selected interpreter, %u CPU vertices match\n", what, gpu.num_verts);
     }
     if (fails) {
         return;
@@ -447,7 +447,7 @@ int main(int argc, char **argv)
             if (!dev) { return 1; }
         }
         q = [dev newCommandQueue];
-        bool forced = getenv("R300_CPU_VS") != NULL;
+        bool forced = getenv("PPCMAC_R300_CPU_VS") != NULL;
         if (!forced) { random_programs(!emit_dir && argc > 1 ? atoi(argv[1]) : 400); }
 
         static R300State st;

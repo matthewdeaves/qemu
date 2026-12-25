@@ -162,15 +162,15 @@ static void test_trace(void)
 {
     QTestState *qts = qtest_init("-M mac99 -vga none "
                                  "-device ppc-mac-gpu,id=gpu0");
-    const char *const refused[] = { "PPCGPU_DIAG", "PPCGPU_NONSENSE", "PATH" };
+    const char *const refused[] = { "PPCMAC_DIAG", "PPCMAC_NONSENSE", "PATH" };
     QDict *r;
 
     qtest_qmp_assert_success(qts, "{ 'execute': 'qom-set', 'arguments': {"
                              " 'path': 'gpu0', 'property': 'trace',"
-                             " 'value': 'PPCGPU_BLIT_LOG' } }");
+                             " 'value': 'PPCMAC_BLIT_LOG' } }");
     r = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': {"
                   " 'path': 'gpu0', 'property': 'trace' } }");
-    g_assert_cmpstr(qdict_get_str(r, "return"), ==, "PPCGPU_BLIT_LOG");
+    g_assert_cmpstr(qdict_get_str(r, "return"), ==, "PPCMAC_BLIT_LOG");
     qobject_unref(r);
 
     for (size_t i = 0; i < ARRAY_SIZE(refused); i++) {
