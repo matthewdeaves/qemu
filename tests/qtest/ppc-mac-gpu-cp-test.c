@@ -12,6 +12,7 @@
 #include "ppc-mac-gpu-qtest.h"
 
 #define MM_INDEX            0x0000
+#define GPIO_VGA_DDC        0x0060
 #define MM_DATA             0x0004
 #define BIOS_1_SCRATCH      0x0014
 #define CP_RB_RPTR_WR       0x071c
@@ -175,6 +176,21 @@ static void test_mm_index_on_itself(void)
 
     reg_write(qts, MM_INDEX, MM_DATA);
     reg_write(qts, MM_DATA, 1);
+    reg_read(qts, MM_DATA);
+    assert_alive(qts);
+    qtest_quit(qts);
+}
+
+/*
+ * MM_INDEX need not be a multiple of 4: an access of four bytes then runs
+ * off the end of a register that is read and written by the byte.
+ */
+static void test_mm_index_unaligned(void)
+{
+    QTestState *qts = start();
+
+    reg_write(qts, MM_INDEX, GPIO_VGA_DDC + 1);
+    reg_write(qts, MM_DATA, 0);
     reg_read(qts, MM_DATA);
     assert_alive(qts);
     qtest_quit(qts);
@@ -746,6 +762,8 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/cp/ring-restart", test_ring_restart);
     qtest_add_func("ppc-mac-gpu/cp/mm-index-on-itself",
                    test_mm_index_on_itself);
+    qtest_add_func("ppc-mac-gpu/cp/mm-index-unaligned",
+                   test_mm_index_unaligned);
     qtest_add_func("ppc-mac-gpu/cp/ib-hang-replayed", test_ib_hang_replayed);
     qtest_add_func("ppc-mac-gpu/cp/ib-cut-anywhere", test_ib_cut_anywhere);
     qtest_add_func("ppc-mac-gpu/cp/ib-carry-dropped", test_ib_carry_dropped);

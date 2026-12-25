@@ -1135,9 +1135,14 @@ static uint64_t ppc_mac_gpu_i2c(bitbang_i2c_interface *i2c,
     return data;
 }
 
+/*
+ * MM_INDEX can point anywhere inside a register, so what is asked for may
+ * run off its end: only the bytes the register has are read or written.
+ */
 static inline uint64_t ppc_mac_gpu_reg_read_offs(uint32_t reg, int offs,
                                                   unsigned int size)
 {
+    size = MIN(size, 4 - offs);
     if (offs == 0 && size == 4) {
         return reg;
     } else {
@@ -1148,6 +1153,7 @@ static inline uint64_t ppc_mac_gpu_reg_read_offs(uint32_t reg, int offs,
 static inline void ppc_mac_gpu_reg_write_offs(uint32_t *reg, int offs,
                                                uint64_t data, unsigned int size)
 {
+    size = MIN(size, 4 - offs);
     if (offs == 0 && size == 4) {
         *reg = data;
     } else {
@@ -2849,6 +2855,9 @@ static void r300_aa_resolve(PPCMacGPUState *s, const R300DrawPacket *pkt)
         float w = p[3] != 0.0f ? p[3] : 1.0f;
         float x = (p[0] / w + 1.0f) * pkt->rt_width * 0.5f;
         float y = (1.0f - p[1] / w) * pkt->rt_height * 0.5f;
+        /* the guest's vertex: (int) takes neither not-a-number nor 1e30 */
+        x = fminf(fmaxf(x, -65536.0f), 65536.0f);
+        y = fminf(fmaxf(y, -65536.0f), 65536.0f);
         x0 = MIN(x0, x); x1 = MAX(x1, x);
         y0 = MIN(y0, y); y1 = MAX(y1, y);
     }
