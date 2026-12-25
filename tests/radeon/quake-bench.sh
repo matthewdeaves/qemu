@@ -73,6 +73,22 @@ if kill -0 "$pid" 2>/dev/null; then
 fi
 pid=
 echo "the guest shut down after $t s" | tee -a "$out/run.txt"
+
+# One number per run: the guest's frames per second of the host's time, that
+# is, its fps times its run time over the host's between "begin" and "stop".
+awk '{
+    for (i = 3; i < NF; i++) {
+        h = substr($1, 6)
+        if ($i == "begin") b[$(i + 1)] = h
+        if ($i == "stop") e[$(i + 1)] = h
+        if ($i == "run") {
+            n = $(i + 1); wall = substr($(i + 2), 6)
+            if (match($0, /[0-9.]+ fps/) && e[n] > b[n])
+                printf "%s host_fps=%.2f\n", n,
+                    substr($0, RSTART, RLENGTH - 4) * wall / (e[n] - b[n])
+        }
+    }
+}' "$out/results.txt" | tee "$out/fps.txt"
 if ! grep -q ' end done' "$out/results.txt"; then
     mv "$tmp/disk.qcow2" "$out/disk.qcow2"
     echo "no 'end done' line; see ~/bench on $out/disk.qcow2" >&2

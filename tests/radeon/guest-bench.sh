@@ -70,6 +70,7 @@ stop() {
 
 # watch NAME PID LOG: wait for the timedemo's last line, then stop the game
 watch() {
+    say "begin $1"
     start=`now`
     t=0
     result=
@@ -81,6 +82,7 @@ watch() {
         kill -0 $2 2>/dev/null || break
     done
     end=`now`
+    say "stop $1"
     stop $2
     wait $2 2>/dev/null
     cp "$3" "$W/logs/$1.log" 2>/dev/null
