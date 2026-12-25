@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import shlex
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -212,8 +213,17 @@ with tempfile.TemporaryDirectory(prefix='2d-hdr-',
     c = Path(tmp) / 'test.c'
     binary = Path(tmp) / 'test'
     c.write_text(stub + code + checks)
-    subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
-        '-std=gnu11', '-O1', '-g', '-fsanitize=address,undefined',
+    cc = shlex.split(os.environ.get('CC', 'cc'))
+    sanitize = '-fsanitize=address,undefined'
+    # Without the runtime libraries nothing links, not even an empty program.
+    probe = Path(tmp) / 'probe.c'
+    probe.write_text('int main(void) { return 0; }\n')
+    if subprocess.run(cc + [sanitize, str(probe), '-o', str(binary)],
+                      stderr=subprocess.DEVNULL).returncode:
+        print('skipped, no ASan runtime')
+        sys.exit(77)
+    subprocess.run(cc + [
+        '-std=gnu11', '-O1', '-g', sanitize,
         '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
         str(c), '-o', str(binary),
     ], check=True)
