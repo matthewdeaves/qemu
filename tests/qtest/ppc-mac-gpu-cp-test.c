@@ -458,6 +458,118 @@ static void test_ib_runaway(void)
     qtest_quit(qts);
 }
 
+/*
+ * The buffers a guest's driver (Mac OS X 10.4, Quake) was seen to hand over
+ * when its ring was then overwritten: the lengths, offsets and headers from
+ * the dump, the vertices and register writes between them made up here.
+ */
+#define MC_FB_LOCATION  0x0148
+#define ONE             0x3f800000u
+
+/* Scratch writes up to n dwords, an odd one left filled with a NOP. */
+static void filler(uint32_t *b, unsigned from, unsigned to)
+{
+    for (; from + 1 < to; from += 2) {
+        b[from] = PACKET0(BIOS_0_SCRATCH);
+        b[from + 1] = 0x0f111;
+    }
+    if (from < to) {
+        b[from] = 0x80000000;
+    }
+}
+
+static void assert_untouched(QTestState *qts, const uint32_t *regs)
+{
+    g_assert_cmphex(reg_read(qts, MC_FB_LOCATION), ==, regs[0]);
+    g_assert_cmphex(reg_read(qts, AIC_CTRL), ==, regs[1]);
+    g_assert_cmphex(reg_read(qts, CP_RB_CNTL), ==, regs[2]);
+    g_assert_cmphex(reg_read(qts, CP_RB_BASE), ==, regs[3]);
+}
+
+static void test_ib_hang_replayed(void)
+{
+    /* draws cut at a buffer's end: misses 5, 12 and 17 */
+    static const struct {
+        unsigned size, at, missing;
+        uint32_t hdr;
+    } cuts[] = {
+        { 920, 814, 88, 0xc0c03500 },
+        { 712, 526, 8, 0xc0c03500 },
+        { 5440, 5394, 4, 0xc0303500 },
+    };
+    /* miss 4: two headers that should stand at 22 and 23 are NOPs */
+    static const uint32_t hole[] = {
+        0x000010e9, 0x0000001c, 0x000013d1, 0, 0x000013d5, 0, 0x000110ec,
+        0x00b405a0, 0x00bc25e0, 0x000010f4, 0x0000aaaa, 0x000105bb, 0,
+        0x00410040, 0x80000000, 0x00001393, 0, 0x000005c8, 0x00020000,
+        0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000,
+        ONE, ONE, ONE, ONE, 0x42800000, 0, 0, ONE,
+    };
+    /* miss 8: the first header's place holds 28000000; miss 9: 1.0 */
+    static const uint32_t headless[][8] = {
+        { 0x28000000, 0, 0x01db0331, 0x0000050b, 0x4d00288c, 0x0000082c,
+          0x0000043f, 0x00000887 },
+        { ONE, 0x80000000, 0x80000000, 0x80000000, 0x80000000, 0x80000000,
+          0x80000000, 0x80000000 },
+    };
+    QTestState *qts = start();
+    g_autofree uint32_t *first = g_new(uint32_t, 5440);
+    uint32_t next[160], regs[4];
+
+    regs[0] = reg_read(qts, MC_FB_LOCATION);
+    regs[1] = reg_read(qts, AIC_CTRL);
+    regs[2] = reg_read(qts, CP_RB_CNTL);
+    regs[3] = reg_read(qts, CP_RB_BASE);
+
+    for (unsigned c = 0; c < ARRAY_SIZE(cuts); c++) {
+        unsigned here = cuts[c].size - cuts[c].at;
+        unsigned n = cuts[c].missing;
+
+        /* the lengths in the dump agree with the header's own */
+        g_assert_cmpuint(here + n, ==, (cuts[c].hdr >> 16 & 0x3fff) + 2);
+        filler(first, 0, cuts[c].at);
+        first[cuts[c].at] = cuts[c].hdr;
+        first[cuts[c].at + 1] = (here + n - 2) / 12 << 16 | 0x3d;
+        for (unsigned i = cuts[c].at + 2; i < cuts[c].size; i++) {
+            first[i] = ONE;
+        }
+        for (unsigned i = 0; i < n; i++) {
+            next[i] = ONE;
+        }
+        next[n] = PACKET0(BIOS_1_SCRATCH);
+        next[n + 1] = 0x600d0000 + c;
+        reg_write(qts, BIOS_1_SCRATCH, 0);
+        submit(qts, IB_A, first, cuts[c].size);
+        submit(qts, IB_C + 0x8000, next, n + 2);
+        g_assert_cmphex(reg_read(qts, BIOS_1_SCRATCH), ==, 0x600d0000 + c);
+        assert_untouched(qts, regs);
+    }
+
+    /* what nothing explains yet: dropped from there on, nothing written */
+    filler(first, 0, 232);
+    memcpy(first, hole, sizeof(hole));
+    for (unsigned i = ARRAY_SIZE(hole); i < 56; i++) {
+        first[i] = ONE;
+    }
+    reg_write(qts, BIOS_0_SCRATCH, 0x5afe);
+    submit(qts, IB_A, first, 232);
+    assert_untouched(qts, regs);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0x5afe);
+    for (unsigned c = 0; c < ARRAY_SIZE(headless); c++) {
+        filler(first, 0, 920);
+        memcpy(first, headless[c], sizeof(headless[c]));
+        submit(qts, IB_A, first, 920);
+        assert_untouched(qts, regs);
+        g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0x5afe);
+    }
+    /* and none of it is waited for: the next buffer starts on a header */
+    next[0] = PACKET0(BIOS_1_SCRATCH);
+    next[1] = 0x0000a11e;
+    submit(qts, IB_B, next, 2);
+    g_assert_cmphex(reg_read(qts, BIOS_1_SCRATCH), ==, 0x0000a11e);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -467,6 +579,7 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/cp/ring-kicks-itself", test_ring_kicks_itself);
     qtest_add_func("ppc-mac-gpu/cp/mm-index-on-itself",
                    test_mm_index_on_itself);
+    qtest_add_func("ppc-mac-gpu/cp/ib-hang-replayed", test_ib_hang_replayed);
     qtest_add_func("ppc-mac-gpu/cp/ib-cut-anywhere", test_ib_cut_anywhere);
     qtest_add_func("ppc-mac-gpu/cp/ib-carry-dropped", test_ib_carry_dropped);
     qtest_add_func("ppc-mac-gpu/cp/ib-runaway", test_ib_runaway);
