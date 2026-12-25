@@ -47,10 +47,10 @@ static void *memory_region_get_ram_ptr(int *r) { (void)r; return vram; }
 static FILE *pm4_dump_file(void) { return NULL; }
 static void pm4_wrote(uint64_t p, uint32_t n, const char *w)
 { (void)p; (void)n; (void)w; }
-static bool ppc_mac_gpu_agp_translate(PPCMacGPUState *s, uint32_t a, hwaddr *p)
-{ (void)s; (void)a; (void)p; return false; }
-static bool ppc_mac_gpu_gart_translate(PPCMacGPUState *s, uint32_t a, hwaddr *p)
-{ (void)s; (void)a; (void)p; return false; }
+enum { XK_DATA, XO_AGP_FIRST };
+static bool ppc_mac_gpu_translate(PPCMacGPUState *s, uint32_t a, hwaddr *p,
+                                  int kind, int order)
+{ (void)s; (void)a; (void)p; (void)kind; (void)order; return false; }
 ''' + function("r300_read_raw") + function("r300_gart_rt_load") + \
     function("r300_write_raw_bulk") + r'''
 int main(int argc, char **argv)

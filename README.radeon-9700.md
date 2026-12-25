@@ -141,6 +141,7 @@ list equal to it.
 | `PPCGPU_SEQ_LOG` | every 2D rectangle in order, to /tmp/gpu_seq.log | off | yes |
 | `PPCGPU_PM4_DUMP` | command buffers that did not parse: summary to the log, contents here | off | no |
 | `PPCGPU_RT_LOAD` | 0: copy colour buffers back to guest memory without loading them | on | no |
+| `PPCGPU_XLAT` | old: try one address table, then the other, instead of choosing by the card's ranges | by range | no |
 | `PPCGPU_TEXDUMP` | textures to files in /tmp/texdump | off | yes |
 | `PPCGPU_WINDOWS` | the guest's windows as their copies show them (2: every copy) | off | yes |
 | `PPCGPU_DEBUG_LOG` | 1: every register access, to /tmp/gpu_all_access.log (slow) | off | no |

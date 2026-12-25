@@ -1881,6 +1881,16 @@ static FILE *pm4_dump_file(void);
 static void pm4_wrote(uint64_t phys, uint32_t len, const char *who);
 
 /* Forward declarations for GART translation (defined later in file) */
+enum {                          /* who wants an address */
+    XK_COMMAND, XK_DATA, XK_BLIT, XK_SCRATCH, XK_RPTR, XK_QUERY, XK_N
+};
+enum {                          /* the order PPCGPU_XLAT=old keeps */
+    XO_AGP_FIRST, XO_AIC_FIRST, XO_AIC_ONLY, XO_AGP_ONLY
+};
+static uint64_t xlat_failed[XK_N];
+static bool ppc_mac_gpu_translate(PPCMacGPUState *s, uint32_t gpu_addr,
+                                  hwaddr *phys_out, int kind, int old_order);
+static bool ppc_mac_gpu_in_location(uint32_t loc, uint32_t addr);
 static bool ppc_mac_gpu_gart_translate(PPCMacGPUState *s, uint32_t gpu_addr,
                                         hwaddr *phys_out);
 static bool ppc_mac_gpu_agp_translate(PPCMacGPUState *s, uint32_t gpu_addr,
@@ -1926,8 +1936,8 @@ static void ppc_mac_gpu_scratch_writeback_val(PPCMacGPUState *s, int reg_idx,
     uint32_t wire_val = TRACE_ON("POWEREMU_WB_BE") ? cpu_to_be32(wb_val)
                                                  : cpu_to_le32(wb_val);
 
-    if (ppc_mac_gpu_gart_translate(s, wb_addr, &phys) ||
-        ppc_mac_gpu_agp_translate(s, wb_addr, &phys)) {
+    if (ppc_mac_gpu_translate(s, wb_addr, &phys, XK_SCRATCH,
+                              XO_AIC_FIRST)) {
         address_space_write(&address_space_memory, phys,
                             MEMTXATTRS_UNSPECIFIED, &wire_val, 4);
         pm4_wrote(phys, 4, "scratch");
@@ -1941,12 +1951,6 @@ static void ppc_mac_gpu_scratch_writeback_val(PPCMacGPUState *s, int reg_idx,
         memory_region_set_dirty(&s->vram, off, 4);
         gpu_debug_log("SCRATCH_WB reg%d=0x%x -> VRAM[0x%x]",
                       reg_idx, wb_val, off);
-    } else {
-        /* Straight out to memory, as a card whose translation is off does. */
-        address_space_write(&address_space_memory, wb_addr,
-                            MEMTXATTRS_UNSPECIFIED, &wire_val, 4);
-        gpu_debug_log("SCRATCH_WB reg%d=0x%x -> memory[0x%x]", reg_idx, wb_val,
-                      wb_addr);
     }
 }
 
@@ -1981,16 +1985,12 @@ static void ppc_mac_gpu_rptr_writeback(PPCMacGPUState *s)
         : cpu_to_le32(radeon_rptr_writeback_word(s->regs.cp_rb_rptr,
                                                s->regs.cp_rb_rptr_addr & 3));
 
-    if (!ppc_mac_gpu_gart_translate(s, addr, &phys) &&
-        !ppc_mac_gpu_agp_translate(s, addr, &phys)) {
+    if (!ppc_mac_gpu_translate(s, addr, &phys, XK_RPTR, XO_AIC_FIRST)) {
         if (addr >= fb_base && addr + 4 <= fb_base + s->vram_size) {
             uint32_t off = addr - fb_base;
             memcpy((uint8_t *)memory_region_get_ram_ptr(&s->vram) + off,
                    &wire_val, 4);
             memory_region_set_dirty(&s->vram, off, 4);
-        } else {
-            address_space_write(&address_space_memory, addr,
-                                MEMTXATTRS_UNSPECIFIED, &wire_val, 4);
         }
         return;
     }
@@ -2263,8 +2263,7 @@ static bool r300_write_raw(PPCMacGPUState *s, uint32_t gpu_addr,
         memory_region_set_dirty(&s->vram, gpu_addr - fb_base, 4);
         return true;
     }
-    if (ppc_mac_gpu_agp_translate(s, gpu_addr, &phys) ||
-        ppc_mac_gpu_gart_translate(s, gpu_addr, &phys)) {
+    if (ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_QUERY, XO_AGP_FIRST)) {
         address_space_write(&address_space_memory, phys, MEMTXATTRS_UNSPECIFIED, bytes, 4);
         pm4_wrote(phys, 4, "query");
         return true;
@@ -2312,8 +2311,8 @@ static bool r300_write_raw_bulk(PPCMacGPUState *s, uint32_t gpu_addr,
         }
         if (pm4_dump_file()) {
             hwaddr phys;
-            if (ppc_mac_gpu_agp_translate(s, gpu_addr, &phys) ||
-                ppc_mac_gpu_gart_translate(s, gpu_addr, &phys)) {
+            if (ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_DATA,
+                                      XO_AGP_FIRST)) {
                 pm4_wrote(phys, n, "copy-out");
             }
         }
@@ -3082,9 +3081,11 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
          * than the scratch region -- those still drop, exactly as before.
          */
         hwaddr phys = 0;
-        bool via_agp = ppc_mac_gpu_agp_translate(s, rt_gart_addr, &phys);
-        bool via_gart = !via_agp &&
-            ppc_mac_gpu_gart_translate(s, rt_gart_addr, &phys);
+        bool via = ppc_mac_gpu_translate(s, rt_gart_addr, &phys, XK_DATA,
+                                         XO_AGP_FIRST);
+        bool via_agp = via && s->regs.mc_agp_location &&
+            ppc_mac_gpu_in_location(s->regs.mc_agp_location, rt_gart_addr);
+        bool via_gart = via && !via_agp;
         bool is_resolve = (r300_reg(s->r3, 0x4E88) & 1) != 0;  /* AARESOLVE_CTL */
         if ((via_agp || via_gart) && !is_resolve &&
             rt_full_len && rt_full_len <= R300_GART_RT_SCRATCH_SIZE) {
@@ -3645,6 +3646,8 @@ static bool ppc_mac_gpu_gart_translate_trace(PPCMacGPUState *s,
  * uni-north bridge reads PTEs in little-endian (GPU-native) format,
  * matching how the AIC GART PTEs are stored.
  */
+static bool ppc_mac_gpu_xlat_old(void);
+
 static bool ppc_mac_gpu_agp_translate_trace(PPCMacGPUState *s,
                                        uint32_t gpu_addr,
                                        hwaddr *phys_addr,
@@ -3677,12 +3680,15 @@ static bool ppc_mac_gpu_agp_translate_trace(PPCMacGPUState *s,
         trace->reason = "no-table";
     }
     hwaddr gart_table = uninorth_get_agp_gart_base();
-    if (gart_table == 0) {
+    if (gart_table == 0 && ppc_mac_gpu_xlat_old()) {
         /* Fall back to AIC_PT_BASE if bridge GART not yet programmed */
         gart_table = (hwaddr)s->regs.aic_pt_base;
         if (gart_table == 0) {
             return false;
         }
+    }
+    if (gart_table == 0) {
+        return false;
     }
 
     /* Compute offset from AGP aperture start */
@@ -3751,9 +3757,97 @@ static bool ppc_mac_gpu_agp_translate(PPCMacGPUState *s, uint32_t gpu_addr,
     return ppc_mac_gpu_agp_translate_trace(s, gpu_addr, phys_addr, NULL);
 }
 
+static bool ppc_mac_gpu_xlat_old(void)
+{
+    static int old = -1;
+
+    if (old < 0) {
+        const char *e = getenv("PPCGPU_XLAT");
+        old = e && !strcmp(e, "old");
+    }
+    return old;
+}
+
+static bool ppc_mac_gpu_in_location(uint32_t loc, uint32_t addr)
+{
+    return addr >= (loc & 0xffff) << 16 && addr <= (loc | 0xffff);
+}
+
+/*
+ * One rule for every reader and writer, by the card's own range registers:
+ * the frame buffer is video memory and has no system address, the AGP
+ * aperture (MC_AGP_LOCATION) goes through the bridge's table, the PCI GART
+ * aperture (AIC_LO..AIC_HI) through the card's, and anything else is not
+ * translated.  A range whose table has no entry does not try the other one.
+ * PPCGPU_XLAT=old: each caller's former "one table, then the other".
+ * Returns the table used, "aic" or "agp", or NULL with *phys_addr unset.
+ */
+static const char *ppc_mac_gpu_translate_traced(PPCMacGPUState *s,
+    uint32_t gpu_addr, hwaddr *phys_addr, int kind, int old_order,
+    PPCMacGPUXlatTrace *aic, PPCMacGPUXlatTrace *agp)
+{
+    static const char *const who[XK_N] = {
+        "command read", "data access", "blit source", "scratch write",
+        "read-pointer write", "query write",
+    };
+    static bool said[XK_N];
+    const char *why = "outside every aperture";
+
+    if (ppc_mac_gpu_xlat_old()) {
+        bool agp_first = old_order == XO_AGP_FIRST ||
+                         old_order == XO_AGP_ONLY;
+        bool both = old_order == XO_AGP_FIRST || old_order == XO_AIC_FIRST;
+
+        for (int i = 0; i < (both ? 2 : 1); i++) {
+            if (agp_first == !i) {
+                if (ppc_mac_gpu_agp_translate_trace(s, gpu_addr, phys_addr,
+                                                    agp)) {
+                    return "agp";
+                }
+            } else if (ppc_mac_gpu_gart_translate_trace(s, gpu_addr,
+                                                        phys_addr, aic)) {
+                return "aic";
+            }
+        }
+    } else {
+        if (ppc_mac_gpu_in_location(s->regs.mc_fb_location, gpu_addr)) {
+            return NULL;
+        }
+        if (s->regs.mc_agp_location &&
+            ppc_mac_gpu_in_location(s->regs.mc_agp_location, gpu_addr)) {
+            if (ppc_mac_gpu_agp_translate_trace(s, gpu_addr, phys_addr,
+                                                agp)) {
+                return "agp";
+            }
+            why = "no entry in the AGP table";
+        } else if ((s->regs.aic_ctrl & 1) &&
+                   gpu_addr >= s->regs.aic_lo_addr &&
+                   gpu_addr <= s->regs.aic_hi_addr) {
+            if (ppc_mac_gpu_gart_translate_trace(s, gpu_addr, phys_addr,
+                                                 aic)) {
+                return "aic";
+            }
+            why = "no entry in the card's table";
+        }
+    }
+    xlat_failed[kind]++;
+    if (!said[kind]) {
+        said[kind] = true;
+        qemu_log("ppc-mac-gpu: no translation for a %s at %08x (%s): "
+                 "nothing read or written\n", who[kind], gpu_addr, why);
+    }
+    return NULL;
+}
+
+static bool ppc_mac_gpu_translate(PPCMacGPUState *s, uint32_t gpu_addr,
+                                  hwaddr *phys_addr, int kind, int old_order)
+{
+    return ppc_mac_gpu_translate_traced(s, gpu_addr, phys_addr, kind,
+                                        old_order, NULL, NULL);
+}
+
 /*
  * Read an Indirect Buffer from system RAM via GART translation.
- * Tries GPU internal GART (AIC) first, then AGP bridge GART.
  * Returns a g_malloc'd buffer of ib_size_dw DWORDs (in CPU byte order),
  * or NULL if translation fails.  Caller must g_free.
  */
@@ -3784,15 +3878,13 @@ static bool ppc_mac_gpu_read_dwords(PPCMacGPUState *s, uint32_t gpu_addr,
         trace->phys = 0;
         trace->tx = MEMTX_OK;
         trace->data_read = false;
-        if (ppc_mac_gpu_gart_translate_trace(s, gpu_addr, &phys, &trace->aic)) {
-            trace->path = "aic";
-        } else if (ppc_mac_gpu_agp_translate_trace(s, gpu_addr, &phys,
-                                                   &trace->agp)) {
-            trace->path = "agp";
-        } else {
+        const char *path = ppc_mac_gpu_translate_traced(s, gpu_addr, &phys,
+            XK_COMMAND, XO_AIC_FIRST, &trace->aic, &trace->agp);
+        if (!path) {
             gpu_debug_log("CP: GART translate failed at gpu_addr=0x%x", gpu_addr);
             return false;
         }
+        trace->path = path;
         trace->phys = phys;
         trace->data_read = true;
         trace->tx = address_space_read(as, phys, MEMTXATTRS_UNSPECIFIED, dst,
@@ -4816,13 +4908,14 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                     hwaddr phys;
                     uint32_t pixel = 0;
 
-                    if (ppc_mac_gpu_gart_translate(s, gpu_addr, &phys)) {
-                        address_space_read(&address_space_memory, phys,
-                                           MEMTXATTRS_UNSPECIFIED,
-                                           &pixel, 4);
-                        if (s->r300) {
-                            pixel = r300_upload_word(pixel, bpp, s->r300_src_swap);
-                        }
+                    if (!ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_BLIT,
+                                               XO_AIC_ONLY)) {
+                        continue;   /* nothing read: nothing to write */
+                    }
+                    address_space_read(&address_space_memory, phys,
+                                       MEMTXATTRS_UNSPECIFIED, &pixel, 4);
+                    if (s->r300) {
+                        pixel = r300_upload_word(pixel, bpp, s->r300_src_swap);
                     }
 
                     uint64_t dst_linear = (uint64_t)dst_offset +
@@ -5294,11 +5387,11 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
                                 page_map = NULL;
                             }
                             if (src_is_gart) {
-                                page_ok = ppc_mac_gpu_gart_translate(
-                                    s, page << 12, &page_phys);
+                                page_ok = ppc_mac_gpu_translate(s, page << 12,
+                                    &page_phys, XK_BLIT, XO_AIC_ONLY);
                             } else {
-                                page_ok = ppc_mac_gpu_agp_translate(
-                                    s, page << 12, &page_phys);
+                                page_ok = ppc_mac_gpu_translate(s, page << 12,
+                                    &page_phys, XK_BLIT, XO_AGP_ONLY);
                             }
                             if (page_ok) {
                                 page_map_len = 4096;
@@ -5325,14 +5418,16 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
                             }
                         }
                     } else if (src_is_gart) {
-                        xlated = ppc_mac_gpu_gart_translate(s, gpu_addr, &phys);
+                        xlated = ppc_mac_gpu_translate(s, gpu_addr, &phys,
+                                                       XK_BLIT, XO_AIC_ONLY);
                         if (xlated) {
                             address_space_read(as, phys,
                                                MEMTXATTRS_UNSPECIFIED,
                                                &pixel, 4);
                         }
                     } else {
-                        xlated = ppc_mac_gpu_agp_translate(s, gpu_addr, &phys);
+                        xlated = ppc_mac_gpu_translate(s, gpu_addr, &phys,
+                                                       XK_BLIT, XO_AGP_ONLY);
                         if (xlated) {
                             address_space_read(as, phys,
                                                MEMTXATTRS_UNSPECIFIED,
@@ -5377,6 +5472,10 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
                     } else if (pixel != prev_pixel_val) {
                         distinct_pixels++;
                         prev_pixel_val = pixel;
+                    }
+
+                    if (!xlated && !ppc_mac_gpu_xlat_old()) {
+                        continue;   /* nothing read: nothing to write */
                     }
 
                     /* Write via MC — tiling applied transparently */
@@ -5860,8 +5959,8 @@ static uint8_t *r200_agp_page(PPCMacGPUState *s, uint32_t gpu_addr)
         return r200_agp_tc[i].host;
     }
     hwaddr phys;
-    if (!ppc_mac_gpu_agp_translate(s, page << 12, &phys) &&
-        !ppc_mac_gpu_gart_translate(s, page << 12, &phys)) {
+    if (!ppc_mac_gpu_translate(s, page << 12, &phys, XK_DATA,
+                               XO_AGP_FIRST)) {
         return NULL;
     }
     RCU_READ_LOCK_GUARD();
@@ -5914,8 +6013,8 @@ static bool r200_read_dwords(PPCMacGPUState *s, uint32_t gpu_addr,
                 done += chunk;
                 continue;
             }
-            if (!ppc_mac_gpu_agp_translate(s, a, &phys) &&
-                !ppc_mac_gpu_gart_translate(s, a, &phys)) {
+            if (!ppc_mac_gpu_translate(s, a, &phys, XK_DATA,
+                                       XO_AGP_FIRST)) {
                 return false;
             }
             if (address_space_read(&address_space_memory, phys,
@@ -6080,8 +6179,8 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
                 done += chunk;
                 continue;
             }
-            if ((!ppc_mac_gpu_agp_translate(s, a, &phys) &&
-                 !ppc_mac_gpu_gart_translate(s, a, &phys)) ||
+            if ((!ppc_mac_gpu_translate(s, a, &phys, XK_DATA,
+                                       XO_AGP_FIRST)) ||
                 address_space_read(&address_space_memory, phys,
                                    MEMTXATTRS_UNSPECIFIED, buf + done,
                                    chunk) != MEMTX_OK) {
@@ -7659,8 +7758,8 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
         while (bytes_read < total_bytes) {
             hwaddr phys;
             /* Try AGP (MC_AGP_LOCATION) first, then AIC GART */
-            if (!ppc_mac_gpu_agp_translate(s, gpu_addr, &phys) &&
-                !ppc_mac_gpu_gart_translate(s, gpu_addr, &phys)) {
+            if (!ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_DATA,
+                                       XO_AGP_FIRST)) {
                 gpu_debug_log("3D_DRAW: AGP/GART translate failed at 0x%x",
                               gpu_addr);
                 ok = false;
@@ -8501,8 +8600,14 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                         bool bbm_src_agp = false;
                         if (!bbm_src_gart) {
                             hwaddr test_phys;
-                            bbm_src_agp = ppc_mac_gpu_agp_translate(
-                                s, src_offset, &test_phys);
+                            /* by the aperture, so that a missing entry
+                             * does not make it a copy within video memory */
+                            bbm_src_agp = ppc_mac_gpu_xlat_old()
+                                ? ppc_mac_gpu_agp_translate(s, src_offset,
+                                                            &test_phys)
+                                : s->regs.mc_agp_location &&
+                                  ppc_mac_gpu_in_location(
+                                      s->regs.mc_agp_location, src_offset);
                         }
 
                         if (bbm_src_gart || bbm_src_agp) {
@@ -8515,8 +8620,8 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                         (src_x + col) * bpp;
                                     hwaddr phys;
                                     uint32_t pixel = 0;
-                                    if (ppc_mac_gpu_agp_translate(s, gpu_addr, &phys) ||
-                                        ppc_mac_gpu_gart_translate(s, gpu_addr, &phys)) {
+                                    if (ppc_mac_gpu_translate(s, gpu_addr, &phys,
+                                                              XK_BLIT, XO_AGP_FIRST)) {
                                         address_space_read(
                                             &address_space_memory, phys,
                                             MEMTXATTRS_UNSPECIFIED,
@@ -8526,6 +8631,8 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                             pixel = r300_upload_word(
                                                 pixel, bpp, s->r300_src_swap);
                                         }
+                                    } else if (!ppc_mac_gpu_xlat_old()) {
+                                        continue;
                                     }
                                     uint64_t d_linear = (uint64_t)dst_offset +
                                         (uint64_t)(dst_y + row) * dst_pitch +
@@ -9622,12 +9729,13 @@ static void pm4_ib_check(PPCMacGPUState *s, uint32_t base,
         bool has_agp = ppc_mac_gpu_agp_translate(s, a, &agp);
         unsigned i;
 
-        used = has_aic ? aic : agp;
+        bool by_agp = has_agp && (!has_aic || !ppc_mac_gpu_xlat_old());
+        used = by_agp ? agp : aic;
         i = (used >> 12) % ARRAY_SIZE(pm4_wr);
         qemu_log("ppc-mac-gpu: PM4 miss %u page %08x aic=%" PRIx64 " agp=%"
                  PRIx64 " read_by=%s%s", misses, a,
                  has_aic ? (uint64_t)aic : 0, has_agp ? (uint64_t)agp : 0,
-                 has_aic ? "aic" : has_agp ? "agp" : "none",
+                 by_agp ? "agp" : has_aic ? "aic" : "none",
                  has_aic && has_agp && aic != agp ? " DIFFER" : "");
         if (pm4_wr[i].who && (pm4_wr[i].addr >> 12) == (used >> 12)) {
             qemu_log(" device_wrote=%s at=%" PRIx64 " len=%u t=%.2f\n",
@@ -9724,8 +9832,11 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
 
     if (!ib_data) {
         /* GART failed - try reading from VRAM */
-        uint64_t ib_end = (uint64_t)ib_base + (uint64_t)ib_size_dw * 4;
-        if (ib_end > s->vram_size) {
+        uint32_t fb_start = ppc_mac_gpu_xlat_old()
+            ? 0 : (s->regs.mc_fb_location & 0xffff) << 16;
+        uint64_t ib_off = (uint64_t)ib_base - fb_start;
+        if (ib_base < fb_start ||
+            ib_off + (uint64_t)ib_size_dw * 4 > s->vram_size) {
             gpu_debug_log("IB_EXEC: neither GART nor VRAM (base=0x%x)", ib_base);
             qemu_log("ppc-mac-gpu: IB lost (not in GART or VRAM): base=%08x size=%u\n",
                      ib_base, ib_size_dw);
@@ -9736,7 +9847,7 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
         uint8_t *vram = memory_region_get_ram_ptr(&s->vram);
         ib_data = g_malloc(ib_size_dw * 4);
         for (uint32_t d = 0; d < ib_size_dw; d++) {
-            ib_data[d] = ldl_be_p(vram + ib_base + d * 4);
+            ib_data[d] = ldl_be_p(vram + ib_off + d * 4);
         }
     }
 
@@ -12679,9 +12790,15 @@ static void ppc_mac_gpu_pm4_totals(void)
 {
     qemu_log("ppc-mac-gpu: PM4 totals t=%.2f incomplete=%"PRIu64
              " ib_cut=%"PRIu64" ib_zero=%"PRIu64" ib_changed=%"PRIu64
-             " ring_wait=%"PRIu64" ring_staged=%"PRIu64"\n",
-             ppc_mac_gpu_log_time(), pm4_miss.incomplete, pm4_miss.ib_cut, pm4_miss.ib_zero,
-             pm4_miss.ib_changed, pm4_miss.ring_wait, pm4_miss.ring_staged);
+             " ring_wait=%"PRIu64" ring_staged=%"PRIu64
+             " no_xlat command=%"PRIu64" data=%"PRIu64" blit=%"PRIu64
+             " scratch=%"PRIu64" rptr=%"PRIu64" query=%"PRIu64"\n",
+             ppc_mac_gpu_log_time(), pm4_miss.incomplete,
+             pm4_miss.ib_cut, pm4_miss.ib_zero, pm4_miss.ib_changed,
+             pm4_miss.ring_wait, pm4_miss.ring_staged,
+             xlat_failed[XK_COMMAND], xlat_failed[XK_DATA],
+             xlat_failed[XK_BLIT], xlat_failed[XK_SCRATCH],
+             xlat_failed[XK_RPTR], xlat_failed[XK_QUERY]);
 }
 
 /*

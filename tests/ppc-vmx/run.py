@@ -105,8 +105,9 @@ class Monitor:
 
     def words(self, addr, n):
         out = self.cmd(f'xp /{n}wx {addr:#x}')
-        # only what follows a line's address: the echo of the command has one too
-        data = ' '.join(l.split(':', 1)[1] for l in out.splitlines() if ':' in l)
+        # only what follows a line's address: the command's echo has one too
+        lines = out.splitlines()
+        data = ' '.join(l.split(':', 1)[1] for l in lines if ':' in l)
         return [int(x, 16) for x in re.findall(r'0x([0-9a-f]{8})', data)][:n]
 
 
@@ -141,8 +142,8 @@ def run_image(img, out, host=None):
     if host is not None:
         env['PPC_VMX_HOST'] = host
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '64',
-                          *boot_args(out, img), '-display', 'none', '-serial', 'none',
-                          '-audio', 'none',
+                          *boot_args(out, img), '-display', 'none',
+                          '-serial', 'none', '-audio', 'none',
                           '-monitor', f'unix:{sock},server=on,wait=off'],
                          stdout=subprocess.DEVNULL, env=env)
     try:

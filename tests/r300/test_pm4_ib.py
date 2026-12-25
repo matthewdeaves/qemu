@@ -26,7 +26,8 @@ stub = r'''
 #include <stdlib.h>
 #include <string.h>
 typedef struct {
-    struct { uint64_t stall_ib_done, stall_ib_lost, stall_ib_dwords; } regs;
+    struct { uint64_t stall_ib_done, stall_ib_lost, stall_ib_dwords;
+             uint32_t mc_fb_location; } regs;
     uint64_t vram_size;
     int vram;
     unsigned cp_ib_depth;
@@ -40,6 +41,7 @@ static int g_in_pm4;
 static const char *cp_submission = "test";
 static FILE *r300_ringdump(void) { return NULL; }
 static long long g_get_real_time(void) { return 0; }
+static bool ppc_mac_gpu_xlat_old(void) { return false; }
 #define pm4_ib_check(s, base, data, size, consumed) ((void)0)
 static void qemu_log(const char *fmt, ...) { (void)fmt; }
 #define gpu_debug_log(...) ((void)0)

@@ -35,6 +35,7 @@ typedef struct { int unused; } PPCMacGPUState, PPCMacGPUCPReadTrace;
 #define g_free free
 static struct { uint64_t ib_zero, ib_changed; } pm4_miss;
 static double ppc_mac_gpu_log_time(void) { return 1.5; }
+static bool ppc_mac_gpu_xlat_old(void) { return false; }
 static char logged[1 << 18];
 static void qemu_log(const char *fmt, ...)
 {
@@ -74,7 +75,7 @@ int main(int argc, char **argv)
         mem[i] = 0x80000000u + i;
     }
     pm4_kick_sums(&s, ring, 3);
-    pm4_wrote(0x200000, 4, "copy-out");
+    pm4_wrote(0x300000, 4, "copy-out");
     ib[5] ^= 1;                                 /* as if written since */
     memcpy(copy, ib, sizeof(copy));
     pm4_ib_check(&s, 0x10000400, copy, 16, 9);
@@ -85,8 +86,8 @@ int main(int argc, char **argv)
     assert(strstr(logged, "PM4 miss 1 t=1.50 base=10000400 size=16 offset=9 "
                           "hdr=80000109"));
     assert(strstr(logged, " CHANGED\n"));
-    assert(strstr(logged, "aic=200000 agp=300000 read_by=aic DIFFER "
-                          "device_wrote=copy-out at=200000 len=4"));
+    assert(strstr(logged, "aic=200000 agp=300000 read_by=agp DIFFER "
+                          "device_wrote=copy-out at=300000 len=4"));
     assert(strstr(logged, "8 dwords before the buffer: 800000f8"));
     assert(pm4_miss.ib_changed == 1);
 

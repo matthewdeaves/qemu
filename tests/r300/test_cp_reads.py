@@ -17,12 +17,17 @@ source = (ROOT / 'hw/display/ppc_mac_gpu.c').read_text()
 start = source.index('typedef struct PPCMacGPUXlatTrace')
 end = source.index('static uint32_t *ppc_mac_gpu_read_ib_via_gart', start)
 code = source[start:end]
+start = source.index(
+    'enum {                          /* who wants an address */')
+end = source.index('static bool ppc_mac_gpu_translate(', start)
+code = source[start:end] + code
 
 stub = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
 #include <endian.h>
@@ -42,6 +47,7 @@ stub = stub.replace('#include <endian.h>', r'''
 #define MEMTX_DECODE_ERROR 2
 #define MEMTXATTRS_UNSPECIFIED 0
 #define gpu_debug_log(...) ((void)0)
+static void qemu_log(const char *f, ...) { (void)f; }
 typedef uint64_t hwaddr;
 typedef unsigned MemTxResult;
 typedef int AddressSpace;
@@ -49,7 +55,7 @@ static AddressSpace address_space_memory, dma;
 typedef struct PPCMacGPUState {
     struct {
         uint32_t aic_ctrl, aic_lo_addr, aic_hi_addr, aic_pt_base;
-        uint32_t mc_agp_location;
+        uint32_t mc_agp_location, mc_fb_location;
     } regs;
     bool r300;
     uint32_t r300_aic_pt_base;
@@ -194,6 +200,10 @@ with tempfile.TemporaryDirectory(prefix='cp-reads-',
     c.write_text(stub + code + checks)
     subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
         '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror',
-        '-Wno-unused-parameter', str(c), '-o', str(binary),
+        '-Wno-unused-parameter', '-Wno-unused-function',
+        str(c), '-o', str(binary),
     ], check=True)
-    subprocess.run([str(binary)], check=True)
+    # these are the readers with each table tried in turn, which is now the
+    # comparison switch; the choice by range is test_xlat.py's
+    subprocess.run([str(binary)], check=True,
+                   env=dict(os.environ, PPCGPU_XLAT='old'))
