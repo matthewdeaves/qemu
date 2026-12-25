@@ -106,7 +106,10 @@ def wait_for(mon, done, magic, beat, silence=60):
         if now != last:
             last, since = now, time.monotonic()
         elif time.monotonic() - since > silence:
-            where = mon.cmd('info registers') + mon.cmd('x /8i $pc')
+            where = mon.cmd('info registers')
+            for pc in re.findall(r'SRR0 ([0-9a-f]{8})', where):
+                where += f'code at SRR0 {pc}: ' + ' '.join(
+                    f'{w:08x}' for w in mon.words(int(pc, 16) - 8, 4))
             sys.exit(f'test did not finish: no progress in {silence} s '
                      f'(count {now})\n{where}')
         time.sleep(0.25)
