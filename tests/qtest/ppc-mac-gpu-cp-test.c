@@ -19,6 +19,10 @@
 /* where the device takes ME_HALT from */
 #define ME_CNTL_OFFSET      0x0086
 #define RB_RPTR_WR_ENA      (1u << 31)
+#define CP_RB_RPTR_ADDR     0x070c
+#define SCRATCH_UMSK        0x0770
+#define SCRATCH_ADDR        0x0774
+#define SCRATCH_REG0        0x15e0
 #define CP_IB_BASE          0x0738
 #define CP_IB_BUFSZ         0x073c
 
@@ -694,6 +698,44 @@ static void test_ib_hang_replayed(void)
     qtest_quit(qts);
 }
 
+/*
+ * Addresses the guest chooses that end outside video memory.  Behind it is
+ * the host's memory: each of these used to write there.
+ */
+static void test_depth_clear_beyond_vram(void)
+{
+    QTestState *qts = start();
+    const uint32_t ib[] = {
+        PACKET0(0x1c24), VRAM_SIZE + 0x1000,     /* RB3D_DEPTHOFFSET */
+        PACKET0(0x1c28), 64,                     /* RB3D_DEPTHPITCH */
+        0xc0023200, 0, 1, 0,                     /* 3D_CLEAR_ZMASK */
+    };
+
+    submit(qts, IB_A, ib, ARRAY_SIZE(ib));
+    assert_alive(qts);
+    qtest_quit(qts);
+}
+
+static void test_scratch_writeback_wraps(void)
+{
+    QTestState *qts = start();
+
+    reg_write(qts, SCRATCH_UMSK, 1);
+    reg_write(qts, SCRATCH_ADDR, 0xfffffffc);
+    reg_write(qts, SCRATCH_REG0, 0x1234);
+    assert_alive(qts);
+    qtest_quit(qts);
+}
+
+static void test_rptr_writeback_wraps(void)
+{
+    QTestState *qts = start();
+
+    reg_write(qts, CP_RB_RPTR_ADDR, 0xfffffffc);
+    assert_alive(qts);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -714,5 +756,11 @@ int main(int argc, char **argv)
                    test_ring_stage_rptr_wr);
     qtest_add_func("ppc-mac-gpu/cp/ring-stage-reset", test_ring_stage_reset);
     qtest_add_func("ppc-mac-gpu/cp/ring-halt-resume", test_ring_halt_resume);
+    qtest_add_func("ppc-mac-gpu/cp/depth-clear-beyond-vram",
+                   test_depth_clear_beyond_vram);
+    qtest_add_func("ppc-mac-gpu/cp/scratch-writeback-wraps",
+                   test_scratch_writeback_wraps);
+    qtest_add_func("ppc-mac-gpu/cp/rptr-writeback-wraps",
+                   test_rptr_writeback_wraps);
     return g_test_run();
 }

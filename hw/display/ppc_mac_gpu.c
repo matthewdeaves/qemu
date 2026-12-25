@@ -1906,6 +1906,18 @@ static bool ppc_mac_gpu_gart_translate(PPCMacGPUState *s, uint32_t gpu_addr,
 static bool ppc_mac_gpu_agp_translate(PPCMacGPUState *s, uint32_t gpu_addr,
                                        hwaddr *phys_out);
 
+/*
+ * Mark video memory as written.  A blit's size and place are the guest's, and
+ * a mark past the end lands on whatever memory comes next.
+ */
+static void vram_set_dirty(PPCMacGPUState *s, uint64_t start, uint64_t len)
+{
+    if (start < s->vram_size) {
+        memory_region_set_dirty(&s->vram, start,
+                                MIN(len, s->vram_size - start));
+    }
+}
+
 static void ppc_mac_gpu_scratch_writeback_val(PPCMacGPUState *s, int reg_idx,
                                              uint32_t wb_val)
 {
@@ -1953,12 +1965,12 @@ static void ppc_mac_gpu_scratch_writeback_val(PPCMacGPUState *s, int reg_idx,
         pm4_wrote(phys, 4, "scratch");
         gpu_debug_log("SCRATCH_WB reg%d=0x%x -> GART[0x%x] phys=0x%"PRIx64,
                       reg_idx, wb_val, wb_addr, (uint64_t)phys);
-    } else if (wb_addr >= fb_base && wb_addr + 4 <= fb_base + s->vram_size) {
+    } else if (wb_addr >= fb_base && (uint64_t)wb_addr + 4 <= fb_base + s->vram_size) {
         uint32_t off = wb_addr - fb_base;
         r200_vram_access(s, off, off + 4, true, 6);
         uint8_t *vram = memory_region_get_ram_ptr(&s->vram);
         memcpy(vram + off, &wire_val, 4);
-        memory_region_set_dirty(&s->vram, off, 4);
+        vram_set_dirty(s, off, 4);
         gpu_debug_log("SCRATCH_WB reg%d=0x%x -> VRAM[0x%x]",
                       reg_idx, wb_val, off);
     }
@@ -1996,11 +2008,12 @@ static void ppc_mac_gpu_rptr_writeback(PPCMacGPUState *s)
                                                s->regs.cp_rb_rptr_addr & 3));
 
     if (!ppc_mac_gpu_translate(s, addr, &phys, XK_RPTR, XO_AIC_FIRST)) {
-        if (addr >= fb_base && addr + 4 <= fb_base + s->vram_size) {
+        if (addr >= fb_base &&
+            (uint64_t)addr + 4 <= fb_base + s->vram_size) {
             uint32_t off = addr - fb_base;
             memcpy((uint8_t *)memory_region_get_ram_ptr(&s->vram) + off,
                    &wire_val, 4);
-            memory_region_set_dirty(&s->vram, off, 4);
+            vram_set_dirty(s, off, 4);
         }
         return;
     }
@@ -2270,7 +2283,7 @@ static bool r300_write_raw(PPCMacGPUState *s, uint32_t gpu_addr,
         }
         memcpy((uint8_t *)memory_region_get_ram_ptr(&s->vram) +
                (gpu_addr - fb_base), bytes, 4);
-        memory_region_set_dirty(&s->vram, gpu_addr - fb_base, 4);
+        vram_set_dirty(s, gpu_addr - fb_base, 4);
         return true;
     }
     if (ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_QUERY, XO_AGP_FIRST)) {
@@ -2433,7 +2446,7 @@ static void r300_zmask_clear(PPCMacGPUState *s)
             stw_le_p(vram + off + i, v);
         }
     }
-    memory_region_set_dirty(&s->vram, off, bytes);
+    vram_set_dirty(s, off, bytes);
     static int logged;
     if (logged++ < 4) {
         gpu_dlog("ppc-mac-gpu r300: 3D_CLEAR_ZMASK: depth at 0x%x, %u rows of "
@@ -2501,7 +2514,7 @@ static void r300_cmask_clear(PPCMacGPUState *s)
             stw_le_p(vram + off + i, w);
         }
     }
-    memory_region_set_dirty(&s->vram, off, bpr * rows);
+    vram_set_dirty(s, off, bpr * rows);
     static int logged;
     if (logged++ < 4) {
         gpu_dlog("ppc-mac-gpu r300: 3D_CLEAR_CMASK: colour at 0x%x, %u rows of "
@@ -2922,7 +2935,7 @@ static void r300_aa_resolve(PPCMacGPUState *s, const R300DrawPacket *pkt)
             }
         }
     }
-    memory_region_set_dirty(&s->vram, dst + (uint64_t)iy0 * dpitch,
+    vram_set_dirty(s, dst + (uint64_t)iy0 * dpitch,
                             (uint64_t)dpitch * h);
     static int logged;
     if (logged++ < 3) {
@@ -3330,9 +3343,9 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
                 /* As the R200 path does: the display and the dirty-tracking
                  * scanout only refresh what they are told changed. */
                 uint64_t len = (uint64_t)pkt.rt_pitch * pkt.rt_bpp * pkt.rt_height;
-                memory_region_set_dirty(&s->vram, pkt.rt_gpu_addr, len);
+                vram_set_dirty(s, pkt.rt_gpu_addr, len);
                 for (uint32_t k = 1; k < pkt.num_cb; k++) {
-                    memory_region_set_dirty(&s->vram, pkt.cb[k].gpu_addr,
+                    vram_set_dirty(s, pkt.cb[k].gpu_addr,
                                             (uint64_t)pkt.cb[k].pitch * pkt.cb[k].bpp *
                                             pkt.rt_height);
                 }
@@ -4125,7 +4138,7 @@ static void ppc_mac_gpu_host_data_write(PPCMacGPUState *s, uint32_t val)
                              (uint64_t)s->host_data_dst_y * s->host_data_pitch;
             uint64_t len = (uint64_t)s->host_data_h * s->host_data_pitch;
             if (start + len <= s->vram_size) {
-                memory_region_set_dirty(&s->vram, start, len);
+                vram_set_dirty(s, start, len);
             }
             s->host_data_active = false;
             s->display_invalid = true;
@@ -4180,7 +4193,7 @@ static void ppc_mac_gpu_host_data_write(PPCMacGPUState *s, uint32_t val)
                   (uint64_t)s->host_data_w * bpp
                 : (uint64_t)s->host_data_w * bpp;
             if (dirty_start + dirty_len <= s->vram_size) {
-                memory_region_set_dirty(&s->vram, dirty_start, dirty_len);
+                vram_set_dirty(s, dirty_start, dirty_len);
             }
             if (g_frame_tracker) {
                 frame_tracker_record_detail(g_frame_tracker,
@@ -4840,7 +4853,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                 uint64_t dirty_len = (blit_h > 1)
                     ? (uint64_t)(blit_h - 1) * dst_pitch + (uint64_t)blit_w * bpp
                     : (uint64_t)blit_w * bpp;
-                memory_region_set_dirty(&s->vram, dirty_start, dirty_len);
+                vram_set_dirty(s, dirty_start, dirty_len);
 
                 /* Phase A/C: stride override for shadow RT path */
                 if (dst_offset == s->regs.crtc_offset &&
@@ -5047,7 +5060,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
         uint64_t dirty_len = (blit_h > 1)
             ? (uint64_t)(blit_h - 1) * dst_pitch + (uint64_t)blit_w * bpp
             : (uint64_t)blit_w * bpp;
-        memory_region_set_dirty(&s->vram, dirty_start, dirty_len);
+        vram_set_dirty(s, dirty_start, dirty_len);
 
         /*
          * SRT write-through: if this 2D BLIT wrote to a VRAM offset
@@ -5176,7 +5189,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
         uint64_t fill_dirty_len = (blit_h > 1)
             ? (uint64_t)(blit_h - 1) * dst_pitch + (uint64_t)blit_w * bpp
             : (uint64_t)blit_w * bpp;
-        memory_region_set_dirty(&s->vram, fill_dirty_start, fill_dirty_len);
+        vram_set_dirty(s, fill_dirty_start, fill_dirty_len);
         r200_fill_notify(s, dst_offset, dst_pitch, dst_x, dst_y,
                          blit_w, blit_h, bpp, color);
     }
@@ -5570,7 +5583,7 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
             ? (uint64_t)(blit_h - 1) * dst_pitch + (uint64_t)blit_w * bpp
             : (uint64_t)blit_w * bpp;
         if (!agp_same && dirty_start + dirty_len <= s->vram_size) {
-            memory_region_set_dirty(&s->vram, dirty_start, dirty_len);
+            vram_set_dirty(s, dirty_start, dirty_len);
         }
         s->display_invalid = true;
 
@@ -5630,7 +5643,7 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
             ? (uint64_t)(blit_h - 1) * dst_pitch + (uint64_t)blit_w * bpp
             : (uint64_t)blit_w * bpp;
         if (dirty_start + dirty_len <= s->vram_size) {
-            memory_region_set_dirty(&s->vram, dirty_start, dirty_len);
+            vram_set_dirty(s, dirty_start, dirty_len);
         }
         r200_fill_notify(s, dst_offset, dst_pitch, dst_x, dst_y,
                          blit_w, blit_h, bpp, color);
@@ -5983,7 +5996,8 @@ static bool r200_read_dwords(PPCMacGPUState *s, uint32_t gpu_addr,
     if (len > sizeof(buf)) {
         return false;
     }
-    if (gpu_addr >= fb_base && gpu_addr - fb_base + len <= s->vram_size) {
+    if (gpu_addr >= fb_base &&
+        (uint64_t)gpu_addr - fb_base + len <= s->vram_size) {
         /*
          * Byte-swap straight out of VRAM.  Going via the bounce buffer made
          * a second copy of every vertex fetched, and this is the path
@@ -6404,7 +6418,8 @@ static void r200_clear_depth_buffer(PPCMacGPUState *s)
     }
     uint8_t *vram = memory_region_get_ram_ptr(&s->vram);
 
-    if (base < fb_base || pitch_px == 0) {
+    /* from the end on there is nothing to clear, and no size to clamp to */
+    if (base < fb_base || pitch_px == 0 || base - fb_base >= s->vram_size) {
         return;
     }
     uint64_t off = base - fb_base, pitch = (uint64_t)pitch_px * bpp;
@@ -7418,7 +7433,8 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                          (unsigned long long)ndraw, t, u->offset, u->format,
                          u->width, u->height, u->pitch, u->filter,
                          u->host_data != NULL, crc,
-                         (u->host_data || u->offset + 4 <= s->vram_size)
+                         (u->host_data ||
+                          (uint64_t)u->offset + 4 <= s->vram_size)
                          ? ldl_be_p(texels) : 0, pkt.txcblend[0]);
             }
         }
@@ -7533,7 +7549,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                        pkt.rt_offset, pkt.rt_pitch, pkt.rt_height);
     } else if (r200_rate.draws++,
                r200_render_draw(s, vram, &pkt) == 0) {
-        memory_region_set_dirty(&s->vram, pkt.rt_offset,
+        vram_set_dirty(s, pkt.rt_offset,
                                 (uint64_t)pkt.rt_height * pkt.rt_pitch * rt_bpp);
         r200_perf.draws++;
         r200_traffic.draws++;
@@ -7851,7 +7867,7 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
         uint64_t dirty_len = (uint64_t)state.screen_height *
                              (uint64_t)state.screen_width * 4;
         if (color_offset + dirty_len <= s->vram_size) {
-            memory_region_set_dirty(&s->vram, color_offset, dirty_len);
+            vram_set_dirty(s, color_offset, dirty_len);
         }
         s->display_invalid = true;
 
@@ -8553,7 +8569,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                               (uint64_t)blit_w * bpp
                             : (uint64_t)blit_w * bpp;
                         if (dirty_start + dirty_len <= s->vram_size) {
-                            memory_region_set_dirty(&s->vram,
+                            vram_set_dirty(s,
                                                     dirty_start, dirty_len);
                         }
                         }
@@ -8820,7 +8836,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                               (uint64_t)blit_w * bpp
                             : (uint64_t)blit_w * bpp;
                         if (dirty_start + dirty_len <= s->vram_size) {
-                            memory_region_set_dirty(&s->vram,
+                            vram_set_dirty(s,
                                                     dirty_start, dirty_len);
                         }
                         r200_fill_notify(s, offset, pitch, dst_x, dst_y,
@@ -8948,7 +8964,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                               (uint64_t)blit_w * bpp
                             : (uint64_t)blit_w * bpp;
                         if (dirty_start + dirty_len <= s->vram_size) {
-                            memory_region_set_dirty(&s->vram,
+                            vram_set_dirty(s,
                                                     dirty_start, dirty_len);
                         }
                         s->display_invalid = true;
@@ -12314,7 +12330,7 @@ static void r300_ap1_write(void *opaque, hwaddr addr, uint64_t val,
     r300_permute(b, m);
     r300_permute(b, 2);
     memcpy(vram + base, b, 4);
-    memory_region_set_dirty(&s->vram, base, 4);
+    vram_set_dirty(s, base, 4);
     r300_ap1_note(s, addr, true, m);
 }
 
@@ -12389,7 +12405,7 @@ static void r300_zconv(PPCMacGPUState *s, bool to_card)
     if (!size) {
         return;
     }
-    memory_region_set_dirty(&s->vram, off, size);
+    vram_set_dirty(s, off, size);
     static int logged;
     if (logged++ < 6) {
         gpu_dlog("ppc-mac-gpu r300: depth at 0x%x (%ux%u, %u samples) %s the "
@@ -13305,7 +13321,7 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
     s->surface_width = 0;
     s->surface_height = 0;
     s->surface_stride = 0;
-    memory_region_set_dirty(&s->vram, 0, s->vram_size);
+    vram_set_dirty(s, 0, s->vram_size);
     /*
      * The pointer has to be handed to the window again.  Its picture and
      * position are restored above, but they reached the window in the first

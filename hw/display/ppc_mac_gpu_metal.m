@@ -2972,7 +2972,7 @@ static void metal_wallpaper_texture_audit(uint8_t *vram_ptr, uint64_t vram_size,
     }
 
     /* Dump first 16 raw bytes for forensic analysis */
-    if (tx_offset + 16 <= vram_size) {
+    if ((uint64_t)tx_offset + 16 <= vram_size) {
         gpu_dlog("[WALLPAPER_SOURCE] raw_bytes(first16):");
         for (int i = 0; i < 16; i++) {
             gpu_dlog(" %02x", vram_ptr[tx_offset + i]);
@@ -3564,10 +3564,11 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             static int full_dump_count = 0;
             if (full_dump_count < 600) {
                 uint32_t s0 = 0, s1 = 0;
-                if (textured && tx_offset + 4 <= st->vram_size) {
+                if (textured && (uint64_t)tx_offset + 4 <= st->vram_size) {
                     s0 = *(uint32_t *)(vram_ptr + tx_offset);
                 }
-                if (textured && tx_offset + tx_pitch * (tx_height / 2) + 4 <= st->vram_size) {
+                if (textured && tx_offset + (uint64_t)tx_pitch * (tx_height / 2) + 4
+                    <= st->vram_size) {
                     s1 = *(uint32_t *)(vram_ptr + tx_offset + tx_pitch * (tx_height / 2));
                 }
                 gpu_diag_printf("[DRAW_FULL] d=%d tex=0x%x %ux%u p=%u fmt=%x "
@@ -3693,7 +3694,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
             /* Sample 4 corners of texture if textured */
             uint32_t corner[4] = {0, 0, 0, 0};
-            if (textured && tx_offset + 4 <= st->vram_size) {
+            if (textured && (uint64_t)tx_offset + 4 <= st->vram_size) {
                 uint64_t addrs[4] = {
                     (uint64_t)tx_offset,
                     (uint64_t)tx_offset + ((uint64_t)(tx_width - 1)) * 4,

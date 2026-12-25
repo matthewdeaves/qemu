@@ -226,10 +226,10 @@ static float vp_src_comp(const PPCMacGPUVPState *st, const PPCMacGPUVPSrc *s,
     float v;
     uint32_t i;
 
-    if (sel == VP_SEL_ZERO) {
-        v = 0.0f;
-    } else if (sel == VP_SEL_ONE) {
+    if (sel == VP_SEL_ONE) {
         v = 1.0f;
+    } else if (sel >= VP_SEL_ZERO) {
+        v = 0.0f;           /* 6 and 7 have no meaning: not a component */
     } else {
         i = s->index + (s->relative ? a0 : 0);
         switch (s->class) {
