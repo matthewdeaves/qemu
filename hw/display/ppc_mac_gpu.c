@@ -984,6 +984,7 @@ static const char *ppc_mac_gpu_reg_name(hwaddr addr)
     case R200_CP_RB_CNTL:          return "CP_RB_CNTL";
     case R200_CP_RB_RPTR:          return "CP_RB_RPTR";
     case R200_CP_RB_WPTR:          return "CP_RB_WPTR";
+    case R200_CP_RB_RPTR_WR:       return "CP_RB_RPTR_WR";
     case R200_CP_ME_CNTL:          return "CP_ME_CNTL";
     case R200_CP_IB_BASE:          return "CP_IB_BASE";
     case R200_CP_IB_BUFSZ:         return "CP_IB_BUFSZ";
@@ -12050,6 +12051,25 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
         s->regs.cp_rb_rptr = val;
         ppc_mac_gpu_rptr_writeback(s);
         gpu_debug_log("CP_RING RPTR <- %u", (uint32_t)val);
+        break;
+    case R200_CP_RB_RPTR_WR:
+        /*
+         * The only way a driver moves the read pointer: Linux's r100 writes
+         * 0 here and then to WPTR when it sets the ring up.  Without it the
+         * pointer stays where the last ring left it and the WPTR write runs
+         * the old words from there.  Like the other ring registers, a new
+         * base or size moves nothing by itself.
+         */
+        s->r300_shadow[addr / 4] = val;
+        if (s->regs.cp_rb_cntl & R200_CP_RB_CNTL_RPTR_WR_ENA) {
+            uint32_t log2 = s->regs.cp_rb_cntl & 0x3F;
+
+            s->ring_stage_len = 0;
+            ppc_mac_gpu_cp_drop_carry(s);
+            s->regs.cp_rb_rptr = log2 && log2 <= 25 ? val & ((2u << log2) - 1)
+                                                    : val;
+            ppc_mac_gpu_rptr_writeback(s);
+        }
         break;
     case R200_CP_RB_WPTR: {
         uint32_t old_rptr = s->regs.cp_rb_rptr;

@@ -21,7 +21,10 @@
 #define AIC_HI_ADDR         0x01e0
 #define CP_RB_BASE          0x0700
 #define CP_RB_CNTL          0x0704
+#define CP_RB_RPTR          0x0710
 #define CP_RB_WPTR          0x0714
+#define CP_RB_RPTR_WR       0x071c
+#define RB_RPTR_WR_ENA      (1u << 31)
 #define CP_IB_BASE          0x0738
 #define CP_IB_BUFSZ         0x073c
 
@@ -107,6 +110,55 @@ static void test_ib_fans_out(void)
     vram_dwords(qts, IB_B, after, ARRAY_SIZE(after));
     kick_ib(qts, IB_B, ARRAY_SIZE(after));
     g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0xfeedface);
+    qtest_quit(qts);
+}
+
+/*
+ * A guest that sets the ring up again, in the order Linux's r100 does it:
+ * the words left in the ring from before are not run.
+ */
+static void test_ring_restart(void)
+{
+    QTestState *qts = start();
+    const uint32_t first[] = { PACKET0(BIOS_0_SCRATCH), 1 };
+    const uint32_t left[] = { PACKET0(BIOS_0_SCRATCH), 0x0badf00d };
+    const uint32_t next[] = { PACKET0(BIOS_1_SCRATCH), 3 };
+
+    qtest_writel(qts, GART_TABLE, bswap32(RING_PHYS | 1));
+    for (unsigned i = 0; i < ARRAY_SIZE(first); i++) {
+        qtest_writel(qts, RING_PHYS + i * 4, first[i]);
+        qtest_writel(qts, RING_PHYS + (100 + i) * 4, left[i]);
+    }
+    reg_write(qts, AIC_PT_BASE, GART_TABLE);
+    reg_write(qts, AIC_LO_ADDR, RING_GPU);
+    reg_write(qts, AIC_HI_ADDR, RING_GPU + 0xfff);
+    reg_write(qts, AIC_CTRL, 1);
+    reg_write(qts, CP_RB_BASE, RING_GPU);
+    reg_write(qts, CP_RB_CNTL, 8);
+    reg_write(qts, CP_RB_WPTR, 2);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 1);
+
+    /* the pointer cannot be set while the enable bit is off */
+    reg_write(qts, CP_RB_RPTR_WR, 7);
+    g_assert_cmpuint(reg_read(qts, CP_RB_RPTR_WR), ==, 7);
+    g_assert_cmpuint(reg_read(qts, CP_RB_RPTR), ==, 2);
+
+    reg_write(qts, CP_CSQ_CNTL, 0);
+    reg_write(qts, CP_RB_CNTL, 8);
+    reg_write(qts, CP_RB_BASE, RING_GPU);
+    reg_write(qts, CP_RB_CNTL, 8 | RB_RPTR_WR_ENA);
+    reg_write(qts, CP_RB_RPTR_WR, 0);
+    reg_write(qts, CP_RB_WPTR, 0);
+    reg_write(qts, CP_RB_CNTL, 8);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 1);
+    g_assert_cmpuint(reg_read(qts, CP_RB_RPTR), ==, 0);
+
+    for (unsigned i = 0; i < ARRAY_SIZE(next); i++) {
+        qtest_writel(qts, RING_PHYS + i * 4, next[i]);
+    }
+    reg_write(qts, CP_RB_WPTR, 2);
+    g_assert_cmphex(reg_read(qts, BIOS_1_SCRATCH), ==, 3);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 1);
     qtest_quit(qts);
 }
 
@@ -577,6 +629,7 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/cp/ib-starts-itself", test_ib_starts_itself);
     qtest_add_func("ppc-mac-gpu/cp/ib-fans-out", test_ib_fans_out);
     qtest_add_func("ppc-mac-gpu/cp/ring-kicks-itself", test_ring_kicks_itself);
+    qtest_add_func("ppc-mac-gpu/cp/ring-restart", test_ring_restart);
     qtest_add_func("ppc-mac-gpu/cp/mm-index-on-itself",
                    test_mm_index_on_itself);
     qtest_add_func("ppc-mac-gpu/cp/ib-hang-replayed", test_ib_hang_replayed);
