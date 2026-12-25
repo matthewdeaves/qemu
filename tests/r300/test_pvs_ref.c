@@ -502,7 +502,7 @@ static void compare(int n, float a[32][4], float b[32][4])
 static bool near(float x, float y)
 {
     return x == y || (isnan(x) && isnan(y)) ||
-           fabsf(x - y) <= 1e-4f * fmaxf(1.0f, fmaxf(fabsf(x), fabsf(y)));
+           fabsf(x - y) <= 0.0001f * fmaxf(1.0f, fmaxf(fabsf(x), fabsf(y)));
 }
 
 /*

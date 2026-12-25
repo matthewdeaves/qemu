@@ -228,10 +228,13 @@ static Val msl_primary(Msl *m)
         r = msl_expr(m);
         msl_need(m, ")");
     } else if (isdigit((unsigned char)*m->p)) {
-        char *end;
-        float x = strtof(m->p, &end);
+        float x;
+        int used;
 
-        m->p = end;
+        if (sscanf(m->p, "%f%n", &x, &used) != 1) {
+            msl_fail(m, "number");
+        }
+        m->p += used;
         msl_eat(m, "f");
         r = msl_scalar(x);
     } else {

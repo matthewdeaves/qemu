@@ -22,7 +22,8 @@ table = {}
 for m in re.finditer(r'\bX\((\w+),\s*"([^"]*)",\s*"([^"]*)",\s*(true|false)\)',
                      text):
     name, meaning, unset, live = m.groups()
-    table['PPCMAC_' + name] = (meaning, unset, 'yes' if live == 'true' else 'no')
+    table['PPCMAC_' + name] = (meaning, unset,
+                               'yes' if live == 'true' else 'no')
 
 read = set()
 problems = []

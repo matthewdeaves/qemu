@@ -27,6 +27,8 @@ EXCUSED = (
      'Objective-C, which checkpatch reads as C'),
     (r'target/ppc/fastfp\.h', r"around that '-'|parenthesis",
      'a hexadecimal floating constant, 0x1p-900, read as a subtraction'),
+    (r'ppc_mac_gpu_switches\.h', r'complex values',
+     'an X-macro that makes the constants of an enum: each ends in a comma'),
     (r'tests/ppc-(fp|vmx)/.*\.(c|S|ld)', r'.',
      'guest programs: assembler lists and macros that expand to case labels'),
 )

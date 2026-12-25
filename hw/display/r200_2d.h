@@ -33,9 +33,12 @@
  * The only caller enforces this via its own body_dw >= 4 dispatch guard.
  */
 static inline bool ppc_mac_gpu_bbm_header(const uint32_t *d, uint32_t body_dw,
-                                    uint32_t default_po, uint32_t *hdr_dw_out,
-                                    uint32_t *src_po_out, uint32_t *dst_po_out,
-                                    uint32_t *clip_tl_out, uint32_t *clip_br_out)
+                                          uint32_t default_po,
+                                          uint32_t *hdr_dw_out,
+                                          uint32_t *src_po_out,
+                                          uint32_t *dst_po_out,
+                                          uint32_t *clip_tl_out,
+                                          uint32_t *clip_br_out)
 {
     uint32_t gmc = d[0];
     uint32_t hdr_dw = 1;   /* d[0] = GMC */
@@ -90,12 +93,16 @@ static inline bool ppc_mac_gpu_bbm_header(const uint32_t *d, uint32_t body_dw,
  * used for anything, so no value ever comes from beyond body_dw.
  */
 static inline bool ppc_mac_gpu_pm_header(const uint32_t *d, uint32_t body_dw,
-                                   uint32_t default_po, uint32_t default_color,
-                                   uint32_t *idx_out, uint32_t *offset_out,
-                                   uint32_t *pitch_out, uint32_t *po_out,
-                                   uint32_t *clip_x0_out, uint32_t *clip_y0_out,
-                                   uint32_t *clip_x1_out, uint32_t *clip_y1_out,
-                                   uint32_t *color_out)
+                                         uint32_t default_po,
+                                         uint32_t default_color,
+                                         uint32_t *idx_out,
+                                         uint32_t *offset_out,
+                                         uint32_t *pitch_out, uint32_t *po_out,
+                                         uint32_t *clip_x0_out,
+                                         uint32_t *clip_y0_out,
+                                         uint32_t *clip_x1_out,
+                                         uint32_t *clip_y1_out,
+                                         uint32_t *color_out)
 {
     uint32_t gmc = d[0];
     bool has_po = (gmc >> 1) & 1;
