@@ -341,8 +341,32 @@ static void rendering_completeness(void)
     r300_draw_free(&p);
 }
 
+/*
+ * A vertex program that writes a colour and no more leaves the other
+ * interpolants of a vertex unwritten: they are zero, not what the host's
+ * allocator had there (meson sets MALLOC_PERTURB_, and MallocPreScribble).
+ */
+static void vertex_unwritten_slots(void)
+{
+    R300Arrays none = { 0 };
+    R300DrawPacket p;
+    const char *err;
+
+    load_state();
+    CHECK(r300_draw_build(&st, &none, 0x35, immd, 49, rd, NULL, &p, &err),
+          "build: %s", err);
+    for (uint32_t i = 0; p.verts && i < p.num_verts; i++) {
+        CHECK(p.verts[i].v[9][3] == 0.0f && p.verts[i].aux[3] == 0.0f,
+              "vertex %u carries %g %g", i, p.verts[i].v[9][3],
+              p.verts[i].aux[3]);
+    }
+    r300_draw_free(&p);
+}
+
 int main(void)
 {
+    vertex_unwritten_slots();
+
     R300Arrays none = { 0 };
     R300DrawPacket p;
     const char *err;

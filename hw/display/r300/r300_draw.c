@@ -1759,7 +1759,8 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
      * before the program runs.
      */
     uint32_t xv_n = nsrc ? nsrc : 1;
-    R300Vertex *xv = malloc(xv_n * sizeof(R300Vertex));
+    /* zeroed: a vertex is copied whole, written slots and the rest */
+    R300Vertex *xv = calloc(xv_n, sizeof(R300Vertex));
     float (*outs)[R300_PVS_NUM_OUTPUTS][4] = malloc(xv_n * sizeof(*outs));
     if (!xv || !outs) {
         *err = "out of memory";
