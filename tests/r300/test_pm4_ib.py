@@ -47,7 +47,9 @@ static const char *cp_submission = "test";
 static FILE *r300_ringdump(void) { return NULL; }
 static long long g_get_real_time(void) { return 0; }
 static bool ppc_mac_gpu_xlat_old(void) { return false; }
-#define pm4_ib_check(s, base, data, size, consumed) ((void)0)
+static uint32_t seen_size, seen_consumed;   /* what the dump is told */
+#define pm4_ib_check(s, base, data, size, consumed) \
+    ((void)(seen_size = (size), seen_consumed = (consumed)))
 static void qemu_log(const char *fmt, ...) { (void)fmt; }
 #define gpu_debug_log(...) ((void)0)
 #define g_malloc malloc
@@ -173,6 +175,7 @@ int main(void)
         expected_size = 152 + cut;
         ppc_mac_gpu_execute_ib(&s, 0x10034b20, expected_size);
         assert(writes == 0 && s.ib_carry_len[0] == cut);
+        assert(seen_consumed == seen_size);     /* cut, and no miss */
         /* the rest, from the address where the first buffer ended */
         for (unsigned i = 0; i < 600; i++) {
             memory[152 + i] = 152 + cut + i < 1800
@@ -194,6 +197,7 @@ int main(void)
     ppc_mac_gpu_execute_ib(&s, 0x10000020, expected_size);
     assert(writes == 0 && s.ib_carry_len[0] == 0 && runaways_said == 1);
     assert(s.regs.stall_ib_lost == 1 && s.regs.stall_ib_done == 0);
+    assert(seen_size == 8 && seen_consumed == 0);
     /* A long upload above the ring registers is carried like any other. */
     small[0] = 0x3fff0000 | (0x4000 >> 2);
     ppc_mac_gpu_execute_ib(&s, 0x10000020, expected_size);

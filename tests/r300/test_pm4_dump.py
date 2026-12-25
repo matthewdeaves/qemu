@@ -36,6 +36,21 @@ typedef struct { int unused; } PPCMacGPUState, PPCMacGPUCPReadTrace;
 static struct { uint64_t ib_zero, ib_changed; } pm4_miss;
 static double ppc_mac_gpu_log_time(void) { return 1.5; }
 static bool ppc_mac_gpu_xlat_old(void) { return false; }
+/* One pending look, run by hand. */
+typedef struct { void (*cb)(void *); void *opaque; } QEMUTimer;
+#define QEMU_CLOCK_REALTIME 0
+#define g_new(type, n) ((type *)malloc(sizeof(type) * (n)))
+static QEMUTimer timers[64];
+static unsigned n_timers;
+static QEMUTimer *timer_new_ms(int clock, void (*cb)(void *), void *opaque)
+{
+    (void)clock;
+    timers[n_timers] = (QEMUTimer){ cb, opaque };
+    return &timers[n_timers++];
+}
+static int64_t qemu_clock_get_ms(int clock) { (void)clock; return 0; }
+static void timer_mod(QEMUTimer *t, int64_t at) { (void)t; (void)at; }
+static void timer_free(QEMUTimer *t) { (void)t; }
 static char logged[1 << 18];
 static void qemu_log(const char *fmt, ...)
 {
@@ -101,6 +116,10 @@ int main(int argc, char **argv)
         pm4_ib_check(&s, 0x10000400, ib, 16, 9);
     }
     assert(strstr(logged, "PM4 miss 60 ") && !strstr(logged, "PM4 miss 61 "));
+    /* the first buffer, looked at again: one word has come since */
+    assert(n_timers == 60);
+    mem[0x100 + 7] = 0x000105bb;
+    timers[0].cb(timers[0].opaque);
     return 0;
 }
 '''
@@ -121,4 +140,7 @@ with tempfile.TemporaryDirectory(prefix="pm4-dump-") as tmp:
     assert "MISS 1 base=10000400 size=16 offset=9\nPRE " in text
     assert "\nBUF      8: 80000108" in text and "\nPOST " in text
     assert "MISS 61 " not in text
+    assert "LATER 1      5: " not in text       # as it was when run
+    assert "LATER 1      7: 80000107 -> 000105bb\n" in text
+    assert "LATER 1: 1 dwords changed after 20 ms\n" in text
 print("PPCGPU_PM4_DUMP: PASS")

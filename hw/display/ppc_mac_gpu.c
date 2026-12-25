@@ -8054,6 +8054,7 @@ static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)
 static struct {
     uint64_t incomplete, ib_cut, ib_zero, ib_changed, ring_wait, ring_staged;
     uint64_t runaway, carried, carry_jumped, carry_reset;
+    uint32_t runaway_at;        /* dword of the last one in its buffer */
 } pm4_miss;
 
 static double ppc_mac_gpu_log_time(void)
@@ -8092,6 +8093,7 @@ static uint32_t ppc_mac_gpu_process_pm4(PPCMacGPUState *s,
         /* The stream is lost: nothing further in this buffer is written. */
         if (r300_pm4_is_runaway(hdr)) {
             ppc_mac_gpu_pm4_runaway(s, pm4_data, size_dw, i);
+            pm4_miss.runaway_at = i;
             i = size_dw;
             break;
         }
@@ -9731,6 +9733,62 @@ static void pm4_dump_dwords(FILE *f, const char *what, const uint32_t *d,
     }
 }
 
+/*
+ * A header word seen as missing may only be late: look at a bad buffer again
+ * a little afterwards and write the dwords that are not what they were.
+ */
+#define PM4_LATER_MS 20
+
+typedef struct PM4Later {
+    PPCMacGPUState *s;
+    QEMUTimer *timer;
+    unsigned miss;
+    uint32_t base, size;
+    uint32_t data[];
+} PM4Later;
+
+static void pm4_later(void *opaque)
+{
+    PM4Later *l = opaque;
+    uint32_t *now = g_new(uint32_t, l->size);
+    FILE *f = pm4_dump_file();
+    PPCMacGPUCPReadTrace read;
+    unsigned changed = 0;
+
+    if (ppc_mac_gpu_read_dwords(l->s, l->base, now, l->size, &read)) {
+        for (uint32_t k = 0; k < l->size; k++) {
+            if (now[k] != l->data[k]) {
+                fprintf(f, "LATER %u %6u: %08x -> %08x\n", l->miss, k,
+                        l->data[k], now[k]);
+                changed++;
+            }
+        }
+        fprintf(f, "LATER %u: %u dwords changed after %d ms\n", l->miss,
+                changed, PM4_LATER_MS);
+    } else {
+        fprintf(f, "LATER %u: no longer readable\n", l->miss);
+    }
+    fflush(f);
+    g_free(now);
+    timer_free(l->timer);
+    g_free(l);
+}
+
+static void pm4_look_again(PPCMacGPUState *s, unsigned miss, uint32_t base,
+                           const uint32_t *data, uint32_t size)
+{
+    PM4Later *l = g_malloc(sizeof(*l) + size * 4);
+
+    l->s = s;
+    l->miss = miss;
+    l->base = base;
+    l->size = size;
+    memcpy(l->data, data, size * 4);
+    l->timer = timer_new_ms(QEMU_CLOCK_REALTIME, pm4_later, l);
+    timer_mod(l->timer,
+              qemu_clock_get_ms(QEMU_CLOCK_REALTIME) + PM4_LATER_MS);
+}
+
 static void pm4_ib_check(PPCMacGPUState *s, uint32_t base,
                          const uint32_t *data, uint32_t size,
                          uint32_t consumed)
@@ -9814,6 +9872,7 @@ static void pm4_ib_check(PPCMacGPUState *s, uint32_t base,
         pm4_dump_dwords(f, "POST", near, 64);
     }
     fflush(f);
+    pm4_look_again(s, misses, base, data, size < 0x10000 ? size : 0x10000);
 }
 
 static struct {
@@ -10038,7 +10097,11 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
         }
     }
 
-    pm4_ib_check(s, ib_base, ib_data, ib_size_dw, consumed);
+    /* A packet that goes on in the next buffer is no miss; a runaway is. */
+    pm4_ib_check(s, ib_base, ib_data, ib_size_dw,
+                 pm4_miss.runaway == runaways ? ib_size_dw
+                 : pm4_miss.runaway_at > staged ? pm4_miss.runaway_at - staged
+                 : 0);
 
     last_ib = (typeof(last_ib)){
         .valid = true, .base = ib_base, .size_dw = ib_size_dw,
