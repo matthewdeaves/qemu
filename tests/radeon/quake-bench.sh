@@ -80,8 +80,9 @@ pid=
 res=$out/results.txt
 if ! grep -q ' end done' "$res" && [ "$(uname)" = Darwin ]; then
     # A failure here must not lose the overlay, which is moved out below.
+    # A shadow, not -readonly: journaled HFS+ mounts only where it can replay.
     "$qemu/bin/qemu-img" convert -O raw "$tmp/disk.qcow2" "$out/guest.raw" &&
-        hdiutil attach -readonly -nobrowse -mountrandom "$tmp" \
+        hdiutil attach -shadow "$tmp/shadow" -nobrowse -mountrandom "$tmp" \
             -imagekey diskimage-class=CRawDiskImage "$out/guest.raw" \
             > "$out/attach.txt" || echo "cannot read the guest's disk" >&2
     for m in "$tmp"/*; do
@@ -93,7 +94,7 @@ if ! grep -q ' end done' "$res" && [ "$(uname)" = Darwin ]; then
     for m in "$tmp"/*; do
         [ ! -d "$m" ] || hdiutil detach "$m" >/dev/null || :
     done
-    rm -f "$out/guest.raw"
+    rm -f "$out/guest.raw" "$tmp/shadow"
 fi
 
 # One number per run.  With the host's time on each line, it is the guest's
