@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include <sys/mman.h>
 
 #include "../../hw/display/r200_2d.h"
@@ -166,8 +167,118 @@ static void check_pm_dst_clipping_too_short_rejected(void)
          "(not silently skipped): PASS");
 }
 
+/*
+ * Every combination of the bits that move the header, at every length, with
+ * words whose every field differs: the words are taken in order, the source
+ * clip word is passed over, and a missing word refuses the packet.
+ */
+static uint32_t rnd(void)
+{
+    static uint32_t x = 2463534242u;
+
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    return x;
+}
+
+static uint32_t *copybuf(const uint32_t *w, uint32_t n)
+{
+    static char *m;
+    size_t page = 65536;
+
+    if (!m) {
+        m = mmap(NULL, 2 * page, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert(m != MAP_FAILED && !mprotect(m + page, page, PROT_NONE));
+    }
+    return memcpy(m + page - 4 * n, w, 4 * n);
+}
+
+static void check_every_header(void)
+{
+    for (unsigned n = 0; n < 64 * 8 * 20; n++) {
+        unsigned bits = n % 64, len = 1 + n / 64 % 8;
+        uint32_t w[8], def_po = rnd(), def_color = rnd();
+
+        for (unsigned i = 0; i < 8; i++) {
+            w[i] = rnd();
+        }
+        /* bits: source and destination PO, source and destination clip */
+        w[0] = (w[0] & ~0xFFu) | (bits & 15) | (bits >> 4 & 1 ? 0xD0 : 0x20);
+
+        const uint32_t *d = copybuf(w, len);
+        uint32_t at = 1, src = def_po, dst = def_po, tl = 0, br = 0x3FFF3FFF;
+        uint32_t hdr, sp, dp, ctl, cbr;
+        bool fits = true;
+
+        if (bits & 1) {
+            fits = at < len;
+            src = fits ? w[at++] : src;
+        }
+        if (bits & 2 && fits) {
+            fits = at < len;
+            dst = fits ? w[at++] : dst;
+        }
+        at += bits >> 2 & 1;
+        if (bits & 8 && fits) {
+            fits = at + 2 <= len;
+            if (fits) {
+                tl = w[at++];
+                br = w[at++];
+            }
+        }
+        assert(ppc_mac_gpu_bbm_header(d, len, def_po, &hdr, &sp, &dp,
+                                      &ctl, &cbr) == fits);
+        if (fits) {
+            assert(hdr == at && sp == src && dp == dst);
+            assert(ctl == tl && cbr == br);
+        }
+
+        /* the paint packet has one PO only, and may bring its colour */
+        uint32_t po = def_po, color = def_color, idx, off, pitch, pov;
+        uint32_t x0, y0, x1, y1, c, ex0 = 0, ey0 = 0, ex1 = 0x3FFF;
+        uint32_t ey1 = 0x3FFF;
+
+        at = 1;
+        fits = true;
+        if (bits & 2) {
+            fits = at < len;
+            po = fits ? w[at++] : po;
+        }
+        at += bits >> 2 & 1;
+        if (bits & 8 && fits) {
+            fits = at + 2 <= len;
+            if (fits) {
+                ex0 = w[at] & 0x3FFF;
+                ey0 = w[at] >> 16 & 0x3FFF;
+                ex1 = w[at + 1] & 0x3FFF;
+                ey1 = w[at + 1] >> 16 & 0x3FFF;
+                at += 2;
+            }
+        }
+        if (bits & 16 && fits) {
+            fits = at < len;
+            color = fits ? w[at++] : color;
+        }
+        assert(ppc_mac_gpu_pm_header(d, len, def_po, def_color, &idx, &off,
+                                     &pitch, &pov, &x0, &y0, &x1, &y1,
+                                     &c) == fits);
+        if (fits) {
+            /* offset in KiB in bits 0-21, pitch in 64 bytes in 22-29 */
+            assert(idx == at && c == color);
+            assert(off == (po & 0x3FFFFF) * 1024u);
+            assert(pitch == (po >> 22 & 0xFF) * 64u);
+            assert(pov == (bits & 2 ? po : 0));
+            assert(x0 == ex0 && y0 == ey0 && x1 == ex1 && y1 == ey1);
+        }
+    }
+    puts("every header, bit and length: PASS");
+}
+
 int main(void)
 {
+    check_every_header();
     check_bbm_minimal();
     check_bbm_full_header_fits();
     check_bbm_overrun_rejected();

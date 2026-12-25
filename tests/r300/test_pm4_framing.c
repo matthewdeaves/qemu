@@ -89,6 +89,9 @@ static void runaway(void)
     /* so is one to a single register, and any type 3 */
     assert(!r300_pm4_is_runaway(0x3f808000));
     assert(!r300_pm4_is_runaway(0xff800000));
+    /* the ring registers end below 0x738 */
+    assert(r300_pm4_is_runaway(n << 16 | (0x0734 >> 2)));
+    assert(!r300_pm4_is_runaway(n << 16 | (0x0738 >> 2)));
 }
 
 int main(void)

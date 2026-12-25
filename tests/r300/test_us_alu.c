@@ -798,8 +798,23 @@ static void programs(void)
     }
 }
 
+/* sign, 7 bits of exponent biased by 63, 16 of mantissa; no infinity */
+static void float24(void)
+{
+    assert(r300_float24(0) == 0 && !signbit(r300_float24(0)));
+    assert(r300_float24(0x800000) == 0 && signbit(r300_float24(0x800000)));
+    assert(r300_float24(0x3F0000) == 1.0f);
+    assert(r300_float24(0xBF0000) == -1.0f);
+    assert(r300_float24(0x408000) == 3.0f);
+    assert(r300_float24(0xC04000) == -2.5f);
+    assert(r300_float24(0x000001) == ldexpf(1 + 1 / 65536.0f, -63));
+    assert(r300_float24(0x010000) == ldexpf(1, -62));
+    assert(r300_float24(0x7F0000) == ldexpf(1, 64));
+}
+
 int main(void)
 {
+    float24();
     instructions();
     programs();
     puts("fragment shader against the reference: PASS");
