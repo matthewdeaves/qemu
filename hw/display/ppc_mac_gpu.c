@@ -8066,6 +8066,7 @@ static struct {
     uint64_t runaway, carried, carry_jumped, carry_reset;
     uint32_t runaway_at;        /* dword of the last one in its buffer */
     uint64_t me_cntl, me_cntl_step;     /* writes; those without ME_MODE */
+    uint64_t me_halt;                   /* writes at 0x0086 with bit 28 */
 } pm4_miss;
 
 static double ppc_mac_gpu_log_time(void)
@@ -12109,7 +12110,8 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
 
         /*
          * Process ring buffer commands if the microengine is started.
-         * CP_ME_CNTL bit 28 = ME_HALT: 0 = running, 1 = halted.
+         * Bit 28 of what is written at 0x0086 is taken as a halt bit; see
+         * R200_CP_ME_CNTL below, no public source says so.
          */
         if (!(s->regs.cp_me_cntl & (1 << 28)) && val != old_rptr) {
             ppc_mac_gpu_process_ring_buffer(s, old_rptr, val);
@@ -12127,6 +12129,12 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
     }
     case R200_CP_ME_CNTL: {
         /*
+         * Bit 28 as ME_HALT: no public source.  AMD's register guide and the
+         * Linux and X.Org headers give pre-R600 cards no halt bit here, and
+         * have CP_ME_CNTL at 0x07d0.  The behaviour is kept until a run on
+         * the real driver shows whether the bit is ever set: me_halt= in the
+         * PM4 totals counts it.
+         *
          *
          * qemu#1: WPTR writes made while ME_HALT was set are stored
          * (cp_rb_wptr advances) but never dispatched -- the WPTR handler
@@ -12140,6 +12148,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
          */
         bool was_halted = s->regs.cp_me_cntl & (1 << 28);
         bool now_halted = val & (1 << 28);
+        pm4_miss.me_halt += now_halted;
         s->regs.cp_me_cntl = val;
         gpu_debug_log("CP_SETUP ME_CNTL=0x%08x (ME_start=%d)", (uint32_t)val, !((uint32_t)val & 0x10000000));
         if (was_halted && !now_halted &&
@@ -12995,6 +13004,7 @@ static void ppc_mac_gpu_pm4_totals(void)
              " runaway=%"PRIu64" carried=%"PRIu64" carry_jumped=%"PRIu64
              " carry_reset=%"PRIu64
              " me_cntl=%"PRIu64" me_cntl_step=%"PRIu64
+             " me_halt=%"PRIu64
              " no_xlat command=%"PRIu64" data=%"PRIu64" blit=%"PRIu64
              " scratch=%"PRIu64" rptr=%"PRIu64" query=%"PRIu64"\n",
              ppc_mac_gpu_log_time(), pm4_miss.incomplete,
@@ -13002,6 +13012,7 @@ static void ppc_mac_gpu_pm4_totals(void)
              pm4_miss.ring_wait, pm4_miss.ring_staged,
              pm4_miss.runaway, pm4_miss.carried, pm4_miss.carry_jumped,
              pm4_miss.carry_reset, pm4_miss.me_cntl, pm4_miss.me_cntl_step,
+             pm4_miss.me_halt,
              xlat_failed[XK_COMMAND], xlat_failed[XK_DATA],
              xlat_failed[XK_BLIT], xlat_failed[XK_SCRATCH],
              xlat_failed[XK_RPTR], xlat_failed[XK_QUERY]);
