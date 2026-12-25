@@ -73,6 +73,13 @@ static void qemu_log(const char *fmt, ...)
     vfprintf(stderr, fmt, ap);
     va_end(ap);
 }
+static unsigned runaways_said;
+static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *d,
+                                    uint32_t size, uint32_t at)
+{
+    (void)s; (void)d; (void)size; (void)at;
+    runaways_said++;
+}
 '''
 
 checks = r'''

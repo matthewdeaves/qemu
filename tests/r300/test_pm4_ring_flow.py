@@ -289,6 +289,13 @@ static void ppc_mac_gpu_dump_ib_lost_diag(PPCMacGPUState *s,
                                            PPCMacGPUCPReadTrace *t,
                                            bool ring)
 { (void)s; (void)t; (void)ring; }
+static unsigned runaways_said;
+static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *d,
+                                    uint32_t size, uint32_t at)
+{
+    (void)s; (void)d; (void)size; (void)at;
+    runaways_said++;
+}
 '''
 
 dispatch = r'''

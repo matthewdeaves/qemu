@@ -73,8 +73,27 @@ static void type3(void)
     free(buf);
 }
 
+/* Runaway: only over the low registers, and only past the limit. */
+static void runaway(void)
+{
+    uint32_t n = R300_PM4_RUNAWAY_COUNT;
+
+    assert(n == 1024);
+    assert(!r300_pm4_is_runaway((n - 1) << 16));        /* 1024 long */
+    assert(r300_pm4_is_runaway(n << 16));               /* 1025 */
+    assert(r300_pm4_is_runaway(0x3f800000));            /* 1.0f */
+    assert(r300_pm4_is_runaway(0x28000000));
+    /* a long upload above the ring registers is a driver's */
+    assert(!r300_pm4_is_runaway(0x3fff0000 | (0x0880 >> 2)));
+    assert(!r300_pm4_is_runaway(0x3fff0000 | (0x4000 >> 2)));
+    /* so is one to a single register, and any type 3 */
+    assert(!r300_pm4_is_runaway(0x3f808000));
+    assert(!r300_pm4_is_runaway(0xff800000));
+}
+
 int main(void)
 {
+    runaway();
     lengths();
     data();
     type3();

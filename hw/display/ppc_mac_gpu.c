@@ -8052,6 +8052,7 @@ static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)
 #define PM4_MISS_LINES 200
 static struct {
     uint64_t incomplete, ib_cut, ib_zero, ib_changed, ring_wait, ring_staged;
+    uint64_t runaway;
 } pm4_miss;
 
 static double ppc_mac_gpu_log_time(void)
@@ -8086,6 +8087,13 @@ static uint32_t ppc_mac_gpu_process_pm4(PPCMacGPUState *s,
         uint32_t hdr = pm4_data[i];
         uint32_t type = (hdr >> 30) & 3;
         uint32_t packet_dw = ppc_mac_gpu_pm4_packet_dw(hdr);
+
+        /* The stream is lost: nothing further in this buffer is written. */
+        if (r300_pm4_is_runaway(hdr)) {
+            ppc_mac_gpu_pm4_runaway(s, pm4_data, size_dw, i);
+            i = size_dw;
+            break;
+        }
 
         /* Leave an incomplete packet, header included, unconsumed (qemu#1):
          * the caller must not acknowledge it as processed. Logged
@@ -8162,7 +8170,6 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
 
             /* packet_dw's break above already guarantees this packet is
              * fully present: pkt_count == packet_dw - 1 dwords always fit. */
-            ppc_mac_gpu_pm4_runaway(s, pm4_data, size_dw, i - 1);
             ppc_mac_gpu_pm4_process_type0(s, reg_base, one_reg_wr, pkt_count,
                                            &pm4_data[i]);
 
@@ -9428,41 +9435,29 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
 }
 
 /*
- * A type-0 run that starts low and goes on past 1024 registers would write
- * the memory controller's and the ring's registers on its way.  No driver
- * does that: it is a stream read from the middle of a packet, where data is
- * taken for a header.  The chip has no protection against it that is known
- * from public drivers, so the writes are done as written; say so once, with
- * the buffer and the headers that led there.
+ * The walker met a runaway header (r300_pm4_is_runaway): count it, and say
+ * the first time where, with the three headers that led there.
  */
 static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
                                     uint32_t size_dw, uint32_t at)
 {
-    static bool said;
-    uint32_t hdr = data[at];
-    uint32_t first = (hdr & 0x7FFF) * 4;
-    uint32_t count = ((hdr >> 16) & 0x3FFF) + 1;
-    uint32_t prev_at[3] = { 0 }, prev[3] = { 0 };
+    uint32_t prev_at[3] = { 0 };
 
-    if (said || (hdr >> 15) & 1 || count <= 1024 ||
-        first >= R200_CP_IB_BASE || first + count * 4 <= R200_MC_FB_LOCATION) {
+    if (pm4_miss.runaway++) {
         return;
     }
-    said = true;
     for (uint32_t i = 0; i < at; i += r300_pm4_packet_dw(data[i])) {
         prev_at[0] = prev_at[1];
         prev_at[1] = prev_at[2];
         prev_at[2] = i;
     }
-    for (unsigned k = 0; k < 3; k++) {
-        prev[k] = data[prev_at[k]];
-    }
-    qemu_log("ppc-mac-gpu: PM4 runaway register write, not a driver's: "
-             "hdr=%08x regs=%04x..%04x at=%u of %u depth=%d ib=%08x; "
-             "headers before, offset:value %u:%08x %u:%08x %u:%08x\n",
-             hdr, first, first + count * 4 - 4, at, size_dw, s->cp_ib_depth,
+    qemu_log("ppc-mac-gpu: PM4 runaway header, rest of the buffer dropped: "
+             "hdr=%08x at=%u of %u depth=%d ib=%08x; headers before, "
+             "offset:value %u:%08x %u:%08x %u:%08x\n",
+             data[at], at, size_dw, s->cp_ib_depth,
              s->cp_ib_depth ? s->regs.cp_ib_base : 0,
-             prev_at[0], prev[0], prev_at[1], prev[1], prev_at[2], prev[2]);
+             prev_at[0], data[prev_at[0]], prev_at[1], data[prev_at[1]],
+             prev_at[2], data[prev_at[2]]);
 }
 
 /* Diagnostic history is bounded per process, like the original IB report.
@@ -9954,9 +9949,12 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
         fputc('\n', r300_ringdump());
     }
 
+    uint64_t runaways = pm4_miss.runaway;
     uint32_t consumed = ppc_mac_gpu_process_pm4(s, ib_data, ib_size_dw);
     s->regs.stall_ib_dwords += consumed;
-    if (consumed == ib_size_dw) {
+    if (pm4_miss.runaway != runaways) {
+        s->regs.stall_ib_lost++;       /* all of it "taken", the rest unrun */
+    } else if (consumed == ib_size_dw) {
         s->regs.stall_ib_done++;
     }
 
@@ -12831,12 +12829,12 @@ static void ppc_mac_gpu_pm4_totals(void)
 {
     qemu_log("ppc-mac-gpu: PM4 totals t=%.2f incomplete=%"PRIu64
              " ib_cut=%"PRIu64" ib_zero=%"PRIu64" ib_changed=%"PRIu64
-             " ring_wait=%"PRIu64" ring_staged=%"PRIu64
+             " ring_wait=%"PRIu64" ring_staged=%"PRIu64" runaway=%"PRIu64
              " no_xlat command=%"PRIu64" data=%"PRIu64" blit=%"PRIu64
              " scratch=%"PRIu64" rptr=%"PRIu64" query=%"PRIu64"\n",
              ppc_mac_gpu_log_time(), pm4_miss.incomplete,
              pm4_miss.ib_cut, pm4_miss.ib_zero, pm4_miss.ib_changed,
-             pm4_miss.ring_wait, pm4_miss.ring_staged,
+             pm4_miss.ring_wait, pm4_miss.ring_staged, pm4_miss.runaway,
              xlat_failed[XK_COMMAND], xlat_failed[XK_DATA],
              xlat_failed[XK_BLIT], xlat_failed[XK_SCRATCH],
              xlat_failed[XK_RPTR], xlat_failed[XK_QUERY]);

@@ -25,7 +25,7 @@ stub = r'''
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-typedef struct {
+typedef struct PPCMacGPUState {
     struct { uint64_t stall_ib_done, stall_ib_lost, stall_ib_dwords;
              uint32_t mc_fb_location; } regs;
     uint64_t vram_size;
@@ -35,6 +35,7 @@ typedef struct {
     bool cp_ring_busy;
 } PPCMacGPUState;
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
+static unsigned runaways_said;
 #define qemu_log_mask(mask, ...) qemu_log(__VA_ARGS__)
 typedef struct { int unused; } PPCMacGPUCPReadTrace;
 static int g_in_pm4;
@@ -92,6 +93,19 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
         }
     }
     return i + n;
+}
+'''
+declare = r'''
+static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *d,
+                                    uint32_t size, uint32_t at);
+'''
+report = r'''
+static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *d,
+                                    uint32_t size, uint32_t at)
+{
+    (void)s; (void)d; (void)size; (void)at;
+    pm4_miss.runaway++;
+    runaways_said++;
 }
 '''
 checks = r'''
@@ -159,12 +173,21 @@ int main(void)
         assert(s.regs.stall_ib_done == 1 && s.regs.stall_ib_dwords == 160);
         assert(writes == 1 && value[0] == 0xabcdef01);
     }
+    /* A runaway header drops the rest and carries nothing. */
+    s = (PPCMacGPUState){0}; writes = 0;
+    small[0] = 0x3f800000;
+    for (unsigned i = 1; i < 8; i++) small[i] = 0x00000601;
+    expected_size = 8;
+    ppc_mac_gpu_execute_ib(&s, 0x10000020, expected_size);
+    assert(writes == 0 && runaways_said == 1);
+    assert(s.regs.stall_ib_lost == 1 && s.regs.stall_ib_done == 0);
     puts("IB boundary and accounting: PASS");
 }
 '''
 with tempfile.TemporaryDirectory(prefix="pm4-ib-") as tmp:
     c, binary = Path(tmp) / "test.c", Path(tmp) / "test"
-    c.write_text(stub + walker + dispatch + ib + checks)
+    c.write_text(stub + declare + walker + dispatch + report + ib +
+                 checks)
     subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
         '-I', str(ROOT / 'hw/display/r300'),
         "-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror",

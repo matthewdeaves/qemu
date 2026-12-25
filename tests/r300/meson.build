@@ -44,7 +44,6 @@ endforeach
 host_cc = ' '.join(cc.cmd_array())
 foreach name : ['test_cp_reads', 'test_pm4_ring', 'test_pm4_ring_flow',
                 'test_pm4_ib', 'test_2d_packet_headers', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
-                'test_pm4_runaway',
                 'test_texview_bounds', 'test_debug_switches']
   test(name, python, args: files(name + '.py'), env: {'CC': host_cc},
        suite: ['unit', 'r300'])

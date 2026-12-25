@@ -50,6 +50,13 @@ static void kick_ib(QTestState *qts, uint32_t offset, uint32_t dwords)
     reg_write(qts, CP_IB_BUFSZ, dwords);
 }
 
+static void submit(QTestState *qts, uint32_t offset, const uint32_t *dw,
+                   unsigned n)
+{
+    vram_dwords(qts, offset, dw, n);
+    kick_ib(qts, offset, n);
+}
+
 static void assert_alive(QTestState *qts)
 {
     reg_write(qts, BIOS_1_SCRATCH, 0x600dcafe);
@@ -143,6 +150,25 @@ static void test_mm_index_on_itself(void)
     qtest_quit(qts);
 }
 
+/* Data read as a header writes nothing, and nothing after it runs. */
+static void test_ib_runaway(void)
+{
+    QTestState *qts = start();
+    uint32_t ib[64] = { PACKET0(BIOS_0_SCRATCH), 0x600d, 0x3f800000 };
+
+    for (unsigned i = 3; i + 1 < ARRAY_SIZE(ib); i += 2) {
+        ib[i] = PACKET0(BIOS_1_SCRATCH);
+        ib[i + 1] = 0x0bad;
+    }
+    ib[ARRAY_SIZE(ib) - 1] = 0x80000000;
+    reg_write(qts, BIOS_1_SCRATCH, 0x1234);
+    submit(qts, IB_A, ib, ARRAY_SIZE(ib));
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0x600d);
+    g_assert_cmphex(reg_read(qts, BIOS_1_SCRATCH), ==, 0x1234);
+    assert_alive(qts);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -152,5 +178,6 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/cp/ring-kicks-itself", test_ring_kicks_itself);
     qtest_add_func("ppc-mac-gpu/cp/mm-index-on-itself",
                    test_mm_index_on_itself);
+    qtest_add_func("ppc-mac-gpu/cp/ib-runaway", test_ib_runaway);
     return g_test_run();
 }
