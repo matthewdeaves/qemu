@@ -634,6 +634,9 @@ typedef struct PPCMacGPUDisplayMode {
 #define TYPE_ATI_RADEON_9700 "ati-radeon-9700"
 OBJECT_DECLARE_SIMPLE_TYPE(PPCMacGPUState, PPC_MAC_GPU)
 
+#define PPC_MAC_GPU_IB_STREAMS  4       /* as deep as buffers may nest */
+#define PPC_MAC_GPU_PACKET_DW   16385   /* the longest packet */
+
 struct PPCMacGPUState {
     /* Parent */
     PCIDevice pci;
@@ -854,6 +857,15 @@ struct PPCMacGPUState {
      */
     uint32_t ring_stage_dw[16384];
     uint32_t ring_stage_len;
+
+    /*
+     * A driver cuts its command stream into buffers without regard to
+     * packets.  Per level of indirection, the start of a packet that the
+     * last buffer ended in, and where that buffer ended.
+     */
+    uint32_t ib_carry_dw[PPC_MAC_GPU_IB_STREAMS][PPC_MAC_GPU_PACKET_DW];
+    uint32_t ib_carry_len[PPC_MAC_GPU_IB_STREAMS];
+    uint32_t ib_carry_end[PPC_MAC_GPU_IB_STREAMS];
 
     /*
      * How deep the guest has the command processor inside itself: command

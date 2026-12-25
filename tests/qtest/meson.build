@@ -1,4 +1,5 @@
 slow_qtests = {
+  'ppc-mac-gpu-cp-test' : 600,
   'ahci-test': 150,
   'aspeed_smc-test': 360,
   'bios-tables-test' : 910,

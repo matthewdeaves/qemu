@@ -3513,6 +3513,7 @@ static void ppc_mac_gpu_execute_ib(PPCMacGPUState *s,
                                     uint32_t ib_size_dw);
 static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
                                     uint32_t size_dw, uint32_t at);
+static void ppc_mac_gpu_cp_drop_carry(PPCMacGPUState *s);
 static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s);
 static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s);
 static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
@@ -8052,7 +8053,7 @@ static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)
 #define PM4_MISS_LINES 200
 static struct {
     uint64_t incomplete, ib_cut, ib_zero, ib_changed, ring_wait, ring_staged;
-    uint64_t runaway;
+    uint64_t runaway, carried, carry_jumped, carry_reset;
 } pm4_miss;
 
 static double ppc_mac_gpu_log_time(void)
@@ -9460,6 +9461,17 @@ static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
              prev_at[2], data[prev_at[2]]);
 }
 
+/* The CP is reset or its ring set up anew: no packet is waited for. */
+static void ppc_mac_gpu_cp_drop_carry(PPCMacGPUState *s)
+{
+    for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
+        if (s->ib_carry_len[k]) {
+            pm4_miss.carry_reset++;
+            s->ib_carry_len[k] = 0;
+        }
+    }
+}
+
 /* Diagnostic history is bounded per process, like the original IB report.
  * Entries carry an owner so another adapter's reads/writes aren't attributed
  * to this one. CP submission and register writes are serialized by the BQL.
@@ -9949,17 +9961,43 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
         fputc('\n', r300_ringdump());
     }
 
-    uint64_t runaways = pm4_miss.runaway;
-    uint32_t consumed = ppc_mac_gpu_process_pm4(s, ib_data, ib_size_dw);
-    s->regs.stall_ib_dwords += consumed;
-    if (pm4_miss.runaway != runaways) {
-        s->regs.stall_ib_lost++;       /* all of it "taken", the rest unrun */
-    } else if (consumed == ib_size_dw) {
-        s->regs.stall_ib_done++;
+    /*
+     * The CP parses each level of indirection as one stream: a packet the
+     * last buffer of this level ended in goes on in this one, whether or
+     * not this one starts where that one ended (counted when it does not).
+     */
+    unsigned stream = MIN(MAX(s->cp_ib_depth, 1),
+                          PPC_MAC_GPU_IB_STREAMS) - 1;
+    uint32_t staged = s->ib_carry_len[stream];
+    uint32_t total = staged + ib_size_dw;
+    uint32_t *words = ib_data;
+
+    if (staged) {
+        words = g_malloc(total * 4);
+        memcpy(words, s->ib_carry_dw[stream], staged * 4);
+        memcpy(words + staged, ib_data, ib_size_dw * 4);
+        pm4_miss.carry_jumped += ib_base != s->ib_carry_end[stream];
+        s->ib_carry_len[stream] = 0;
     }
 
-    if (consumed < ib_size_dw) {
+    uint64_t runaways = pm4_miss.runaway;
+    uint32_t done = ppc_mac_gpu_process_pm4(s, words, total);
+    uint32_t consumed = done > staged ? done - staged : 0; /* of this one */
+
+    if (pm4_miss.runaway != runaways) {
         s->regs.stall_ib_lost++;
+    } else {
+        s->regs.stall_ib_done++;
+        s->regs.stall_ib_dwords += ib_size_dw;
+    }
+
+    if (done < total) {
+        /* The walker leaves only a packet longer than what is left. */
+        assert(total - done < PPC_MAC_GPU_PACKET_DW);
+        memcpy(s->ib_carry_dw[stream], words + done, (total - done) * 4);
+        s->ib_carry_len[stream] = total - done;
+        s->ib_carry_end[stream] = ib_base + ib_size_dw * 4;
+        pm4_miss.carried++;
         if (++pm4_miss.ib_cut <= PM4_MISS_LINES) {
             uint32_t after[8] = { 0 };
             PPCMacGPUCPReadTrace after_read;
@@ -9969,7 +10007,7 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
             qemu_log("ppc-mac-gpu: IB truncated tail t=%.2f hdr=%08x "
                      "base=%08x size=%u consumed=%u prev_ib=%s prev_base=%08x prev_size=%u "
                      "prev_consumed=%u prev_end=%08x gap=%" PRId64 "\n",
-                     ppc_mac_gpu_log_time(), ib_data[consumed],
+                     ppc_mac_gpu_log_time(), words[done],
                      ib_base, ib_size_dw, consumed,
                      last_ib.valid ? "yes" : "no", last_ib.base,
                      last_ib.size_dw, last_ib.consumed,
@@ -10004,9 +10042,12 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
 
     last_ib = (typeof(last_ib)){
         .valid = true, .base = ib_base, .size_dw = ib_size_dw,
-        .consumed = consumed, .deferred = (consumed < ib_size_dw),
+        .consumed = consumed, .deferred = (done < total),
     };
 
+    if (words != ib_data) {
+        g_free(words);
+    }
     g_free(ib_data);
 }
 
@@ -11586,6 +11627,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
              * command stream the guest is explicitly abandoning here,
              * same as a CP_RB_BASE/CNTL/RPTR reinit. */
             s->ring_stage_len = 0;
+            ppc_mac_gpu_cp_drop_carry(s);
         }
         break;
 
@@ -11915,6 +11957,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
          * rather than prepend stale bytes to the reinitialized ring's
          * first real traffic. */
         s->ring_stage_len = 0;
+        ppc_mac_gpu_cp_drop_carry(s);
         s->regs.cp_rb_base = val;
         gpu_debug_log("CP_SETUP RB_BASE=0x%08x", (uint32_t)val);
         trace_ppc_mac_gpu_cp_ring_setup(val, s->regs.cp_rb_cntl);
@@ -11933,12 +11976,14 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
          * reinit clears the stage. */
         if (((uint32_t)val & 0x3F) != (s->regs.cp_rb_cntl & 0x3F)) {
             s->ring_stage_len = 0;
+            ppc_mac_gpu_cp_drop_carry(s);
         }
         s->regs.cp_rb_cntl = val;
         gpu_debug_log("CP_SETUP RB_CNTL=0x%08x (log2size=%u)", (uint32_t)val, (uint32_t)val & 0x3f);
         break;
     case R200_CP_RB_RPTR:
         s->ring_stage_len = 0; /* qemu#1: ring reinit, see RB_BASE above */
+        ppc_mac_gpu_cp_drop_carry(s);
         s->regs.cp_rb_rptr = val;
         ppc_mac_gpu_rptr_writeback(s);
         gpu_debug_log("CP_RING RPTR <- %u", (uint32_t)val);
@@ -12025,6 +12070,9 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
     case R200_CP_CSQ_CNTL:
         /* Store value - kext polls until read-back matches */
         s->regs.cp_csq_cntl = val;
+        if (((uint32_t)val >> 28) == 0) {      /* queues switched off */
+            ppc_mac_gpu_cp_drop_carry(s);
+        }
         gpu_debug_log("CP_SETUP CSQ_CNTL=0x%08x (mode=%u)", (uint32_t)val, ((uint32_t)val >> 28) & 0xf);
         break;
     case R200_SCRATCH_UMSK:
@@ -12715,6 +12763,7 @@ static void ppc_mac_gpu_reset(DeviceState *dev)
     memset(&s->regs, 0, sizeof(s->regs));
     s->hwc_w = s->hwc_h = s->hwc_idx = 0;
     s->ring_stage_len = 0; /* qemu#1: don't resume a stale partial packet */
+    ppc_mac_gpu_cp_drop_carry(s);
     s->regs.regs_3d[R200_3D_IDX(0x3230)] = 0xFFFFFFFFu;  /* DEPTHCLEARVALUE */
     s->hwc_visible = false;
     if (s->con) {
@@ -12829,12 +12878,16 @@ static void ppc_mac_gpu_pm4_totals(void)
 {
     qemu_log("ppc-mac-gpu: PM4 totals t=%.2f incomplete=%"PRIu64
              " ib_cut=%"PRIu64" ib_zero=%"PRIu64" ib_changed=%"PRIu64
-             " ring_wait=%"PRIu64" ring_staged=%"PRIu64" runaway=%"PRIu64
+             " ring_wait=%"PRIu64" ring_staged=%"PRIu64
+             " runaway=%"PRIu64" carried=%"PRIu64" carry_jumped=%"PRIu64
+             " carry_reset=%"PRIu64
              " no_xlat command=%"PRIu64" data=%"PRIu64" blit=%"PRIu64
              " scratch=%"PRIu64" rptr=%"PRIu64" query=%"PRIu64"\n",
              ppc_mac_gpu_log_time(), pm4_miss.incomplete,
              pm4_miss.ib_cut, pm4_miss.ib_zero, pm4_miss.ib_changed,
-             pm4_miss.ring_wait, pm4_miss.ring_staged, pm4_miss.runaway,
+             pm4_miss.ring_wait, pm4_miss.ring_staged,
+             pm4_miss.runaway, pm4_miss.carried, pm4_miss.carry_jumped,
+             pm4_miss.carry_reset,
              xlat_failed[XK_COMMAND], xlat_failed[XK_DATA],
              xlat_failed[XK_BLIT], xlat_failed[XK_SCRATCH],
              xlat_failed[XK_RPTR], xlat_failed[XK_QUERY]);
@@ -13580,6 +13633,50 @@ static const VMStateDescription vmstate_ppc_mac_gpu_ring_stage = {
     }
 };
 
+static bool ppc_mac_gpu_ib_carry_needed(void *opaque)
+{
+    PPCMacGPUState *s = opaque;
+
+    for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
+        if (s->ib_carry_len[k]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int ppc_mac_gpu_ib_carry_post_load(void *opaque, int version_id)
+{
+    PPCMacGPUState *s = opaque;
+
+    for (unsigned k = 0; k < PPC_MAC_GPU_IB_STREAMS; k++) {
+        if (s->ib_carry_len[k] >= PPC_MAC_GPU_PACKET_DW) {
+            error_report("ppc-mac-gpu: corrupt snapshot: ib_carry_len %u",
+                         s->ib_carry_len[k]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_ppc_mac_gpu_ib_carry = {
+    .name = "ppc-mac-gpu/ib_carry",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = ppc_mac_gpu_ib_carry_needed,
+    .post_load = ppc_mac_gpu_ib_carry_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(ib_carry_len, PPCMacGPUState,
+                             PPC_MAC_GPU_IB_STREAMS),
+        VMSTATE_UINT32_ARRAY(ib_carry_end, PPCMacGPUState,
+                             PPC_MAC_GPU_IB_STREAMS),
+        VMSTATE_UINT32_2DARRAY(ib_carry_dw, PPCMacGPUState,
+                               PPC_MAC_GPU_IB_STREAMS,
+                               PPC_MAC_GPU_PACKET_DW),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription vmstate_r300_state = {
     .name = "ppc-mac-gpu/r300-3d",
     .version_id = 1,
@@ -13706,6 +13803,7 @@ static const VMStateDescription vmstate_ppc_mac_gpu = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_ppc_mac_gpu_ring_stage,
+        &vmstate_ppc_mac_gpu_ib_carry,
         &vmstate_ppc_mac_gpu_r300,
         NULL
     }
