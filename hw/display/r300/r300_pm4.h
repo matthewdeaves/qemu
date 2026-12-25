@@ -15,12 +15,11 @@
 #define R300_PM4_PIO_BUF 61
 
 /*
- * Total dwords (header + body) a PM4 packet occupies in the stream, purely
- * from its header -- shared by every caller that must know whether a
- * packet fits before touching it (qemu#1).
+ * Total dwords (header and body) of a PM4 packet, from its header alone,
+ * for every caller that must know whether it fits before touching it.
  *
- * Type 1 (legacy) is always 2 fixed body dwords -- bits [29:16] there are a
- * register index, not a count, unlike type 0/3.
+ * Type 1 (legacy) always has 2 body dwords: bits [29:16] are a register
+ * index there, not a count.
  */
 static inline uint32_t r300_pm4_packet_dw(uint32_t hdr)
 {

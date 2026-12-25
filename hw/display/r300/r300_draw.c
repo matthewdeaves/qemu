@@ -1684,14 +1684,9 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
     f.immd_dw = immd_dw;
 
     /*
-     * Vertex program setup: bypass draws never read prog/consts (the
-     * vertex loop below takes the memcpy(out, in, ...) arm instead of
-     * r300_pvs_run_prepared), so skip building them entirely. Where a
-     * program does run, copy only as many constant vectors as it can
-     * read: r300_pvs.c bounds every constant read by max_const ("reads
-     * beyond this return 0"), so anything past it is never looked at,
-     * and a program using a handful of constants (typical) no longer
-     * pays for copying all 256 (4 KB) of them every draw.
+     * A bypass draw reads neither the program nor the constants. Otherwise
+     * only the constant vectors the program may read are copied: r300_pvs.c
+     * returns 0 for a read beyond max_const.
      */
     if (!bypass) {
         uint32_t max_const = (cc >> 16) & 0xFF;
@@ -1752,25 +1747,13 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
      * the vertex program depend only on the index, so a repeat copies
      * the earlier result (slot + 1, 0 for none). */
     /*
-     * malloc, not calloc: xv.aux[1..3] and xv.ucp[6..7] are never written
-     * (aux.x is the only meaningful component; real R300 hardware has only
-     * 6 user clip planes, so the copy loop into the vertex-shader output
-     * never reaches index 6/7 either), by the same driver construction real
-     * hardware relies on.
+     * malloc, not calloc: xv.aux[1..3] and xv.ucp[6..7] are never read
+     * (aux.x alone has a meaning, and the card has 6 user clip planes).
      *
-     * outs[j] is different: qemu#16 found that "the route registers only
-     * read back what they need" does NOT mean the executed PVS program
-     * wrote it -- output_layout() assigns a slot to every enabled colour
-     * and texcoord register regardless of what any particular program
-     * writes, so a route configuration a test never exercised (a shifted
-     * texcoord slot from an extra colour or point size, a program that
-     * writes fewer components than its declared output count) reads
-     * malloc's garbage instead of calloc's old zero. Rather than revert to
-     * calloc for the whole 32-output buffer, read_slot below is exactly
-     * output_layout()'s own idea of what gets read (position, point size,
-     * enabled colours, enabled texcoords -- the only fields b->outs[i][*]
-     * is ever indexed by, see vtx_colors()/rs_values()/the point-size read
-     * at line ~1047), zeroed per vertex before its slot is written.
+     * A program need not write every output that output_layout() gives a
+     * slot, so read_slot, which names the outputs that are read (position,
+     * point size, enabled colours and texcoords), is zeroed for each vertex
+     * before the program runs.
      */
     uint32_t xv_n = nsrc ? nsrc : 1;
     R300Vertex *xv = malloc(xv_n * sizeof(R300Vertex));
@@ -1833,10 +1816,10 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         }
         if (rects && i % 3 == 2) {
             j++;
-            /* Only read_slot is ever read back for the synthesized 4th
-             * vertex too (same b->outs[i][*] consumers) -- completing all
-             * 32 outputs read garbage out of the rest on every rectangle
-             * draw for no purpose (qemu#16). */
+            /*
+             * Only the outputs in read_slot are completed for the 4th
+             * vertex too.
+             */
             for (unsigned s = 0; s < nread_slot; s++) {
                 int o = read_slot[s];
                 for (int c = 0; c < 4; c++) {

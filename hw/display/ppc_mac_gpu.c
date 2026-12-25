@@ -276,13 +276,11 @@ static uint64_t r200_flush_total;
 static struct {
     uint64_t presents, draws, ops2d, flushes, flush_us, flips;
     uint64_t gpu_vs;
-    /* QemuMac#21: how often a draw's colour render target gets redirected
-     * through the GART/AGP scratch copy-out (qemu#7, b60a6d9936) instead of
-     * landing straight in VRAM -- expected only on a guest capture
-     * (screenshotJPEG-style) target, never on an ordinary VRAM-backed
-     * gameplay draw; a nonzero per-second rate here on plain gameplay would
-     * confirm QemuMac#21's hypothesis A (the copy-out firing on ordinary
-     * frames) instead of B (noise). */
+    /*
+     * How often a draw's colour target is in the guest's memory and takes
+     * the scratch copy-out. Expected for a screen capture, not for ordinary
+     * frames.
+     */
     uint64_t gart_copyouts;
     int64_t since;
 } r200_rate;
@@ -2307,10 +2305,8 @@ static bool r300_gart_rt_load(PPCMacGPUState *s, uint32_t gpu_addr,
 }
 
 /*
- * qemu#7: copy a whole rendered buffer out of scratch VRAM to a GART/AGP
- * (system-memory) guest address -- the write-side counterpart of
- * r300_read_raw's page walk, used to hand a GART-redirected render target
- * back to the guest once the draw that filled it has actually landed.
+ * Copy a whole rendered buffer from scratch VRAM to a GART/AGP address: the
+ * write side of r300_read_raw's page walk.
  */
 static bool r300_write_raw_bulk(PPCMacGPUState *s, uint32_t gpu_addr,
                                 const uint8_t *src, uint32_t len)
@@ -3078,20 +3074,12 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
     bool rt_via_gart = false;
     if (!r300_to_vram(s, &pkt.rt_gpu_addr, rt_full_len)) {
         /*
-         * qemu#7: at least one repro (a guest screenshotJPEG/glReadPixels
-         * capture) turned out to target a perfectly valid GART-mapped
-         * address rather than a garbage one -- r300_to_vram() only ever
-         * checks the local VRAM window, so a real render-to-system-memory
-         * target reads as "outside VRAM". Real hardware plausibly renders
-         * straight into such a target via DMA; the closest we can do is
-         * render it into a reserved scratch region of the same Metal
-         * buffer (see R300_GART_RT_SCRATCH_SIZE) and copy the result out
-         * to the real guest address once the draw has actually landed
-         * (below, alongside the rest of this draw's post-draw bookkeeping).
-         * Not attempted for an AA-resolve source (untested, unobserved
-         * combination; r300_aa_resolve has its own, separate, unmodified
-         * to_vram check on the resolve *destination*) or a target bigger
-         * than the scratch region -- those still drop, exactly as before.
+         * A colour target outside the VRAM window may still be a valid GART
+         * address (a screen capture reads back this way). It is drawn in a
+         * scratch part of the Metal buffer (R300_GART_RT_SCRATCH_SIZE) and
+         * copied to the guest's address after the draw. Not done for an AA-
+         * resolve source or a target larger than the scratch part: those
+         * draws are dropped.
          */
         hwaddr phys = 0;
         bool via = ppc_mac_gpu_translate(s, rt_gart_addr, &phys, XK_DATA,
@@ -3324,12 +3312,10 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
             }
             if (rt_via_gart) {
                 /*
-                 * qemu#7: hand the rendered scratch buffer back to the
-                 * guest's real GART/AGP address now that the draw has
-                 * landed. flush_r200 first: draw_r300 above may just have
-                 * enqueued Metal work rather than run it synchronously
-                 * (see PPCMAC_R300_SYNC), and this buffer isn't display-scanned-out
-                 * VRAM that some later, ordinary flush would catch for us.
+                 * Copy the scratch buffer to the guest's GART/AGP address.
+                 * flush_r200 first: draw_r300 may only have queued the
+                 * Metal work, and no later flush covers a buffer that is
+                 * not scanned out.
                  */
                 if (s->renderer->flush_r200) {
                     s->renderer->flush_r200(s->renderer_opaque);
@@ -3532,8 +3518,10 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s);
 static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
                                     uint64_t val, unsigned int size);
 
-/* qemu#1: capture the reads that actually failed, without rereading guest
- * memory (which could change, or be MMIO). Only CP reads request a trace. */
+/*
+ * Keep the reads that failed, without reading guest memory again (it may
+ * change, or be MMIO). Only CP reads ask for a trace.
+ */
 typedef struct PPCMacGPUXlatTrace {
     const char *reason;
     hwaddr table, pte_addr;
@@ -4056,10 +4044,8 @@ static inline uint32_t mc_vram_read32(PPCMacGPUState *s, uint8_t *vram,
  */
 /*
  * Bytes per pixel of a 2D-engine datatype (GMC bits 11:8, DP_DATATYPE bits
- * 3:0).  Every 2D path used to assume 32 bpp, so 16-bit surfaces - Warcraft
- * III's Z16 depth buffer and its 1555/4444/565 textures - were cleared and
- * uploaded two pixels at a time (a depth clear to 0xFFFF left alternate
- * columns at 0: vertical stripes wherever the depth test ran).
+ * 3:0). The 2D paths must honour it: 16 bpp surfaces (Z16, 1555, 4444, 565)
+ * are common.
  */
 static uint32_t r200_datatype_bpp(uint32_t dt)
 {
@@ -5544,15 +5530,9 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
             }
         } else {
             /*
-             * Source is in VRAM.
-             *
-             * This used to skip blits whose first and middle source pixels
-             * were both zero, on the theory that they came from an
-             * unpopulated back buffer.  A two-pixel sample cannot tell that
-             * apart from legitimately black content, so the test dropped
-             * real drawing; the copy now always runs.
-             *
-             * Source and destination may overlap — see blit_overlaps().
+             * Source is in VRAM. The copy always runs: sampled pixels
+             * cannot tell an unused back buffer from black content. Source
+             * and destination may overlap (blit_overlaps()).
              */
             bool rev_rows = false, rev_cols = false;
             if (blit_overlaps(src_offset, src_pitch, src_x, src_y,
@@ -5947,12 +5927,11 @@ static inline float r200_f32(uint32_t bits)
  * dst as host-order dwords.  Guest data is big-endian in both places.
  */
 /*
- * AGP/GART page -> host pointer cache.  Vertex fetch reads a few dwords per
- * vertex per array from AGP memory, and each read used to walk the GART PTE
- * and the flat view twice (~25% of the vCPU in Warcraft III).  Entries are
- * dropped when the host bridge's GART registers are written (the driver
- * invalidates the GART after changing it, as real hardware requires) and at
- * every fence.
+ * AGP/GART page to host pointer cache: vertex fetch reads a few dwords per
+ * vertex per array, and walking the GART PTE and the flat view for each is
+ * costly. Emptied when the host bridge's GART registers are written (the
+ * driver invalidates the GART after changing it, as real hardware requires)
+ * and at every fence.
  */
 static struct { uint32_t tag; uint8_t *host; } r200_agp_tc[1024];
 static uint32_t r200_agp_tc_gen;
@@ -6680,11 +6659,8 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
     }
 
     /*
-     * Where each attribute starts in the gathered stream, when there is one
-     * array per attribute. This is a property of the draw, not of the
-     * vertex, but it used to be recomputed inside the vertex loop with an
-     * inner loop over the preceding attributes -- O(attributes squared) per
-     * vertex, for an answer that never changed.
+     * Where each attribute starts in the gathered stream, with one array
+     * per attribute: a property of the draw, so worked out once.
      */
     /*
      * An attribute the vertex declares but does not stream must not eat an
@@ -7117,12 +7093,13 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
                     r200_light_vertex(s, p_eye, n_eye, c0, c1, o->color, o->spec);
                 }
                 if (tcl_fog) {
-                    /* Fog parameters, vector 0x5D = (-, c, d, -) as Mesa's
+                    /*
+                     * Fog parameters, vector 0x5D = (-, c, d, -) as Mesa's
                      * r200 lays them out (FOG_C/FOG_D follow a pad word):
-                     * linear f = c + d*z with c = end/(end-start),
-                     * d = -1/(end-start); exp f = e^(d*z); exp2 f = e^(d*z^2).
-                     * Components 0/1 used to be read, which fully fogged
-                     * anything near z = 0 - Warcraft III's UI came out black. */
+                     * linear f = c + d*z with c = end/(end-start), d =
+                     * -1/(end-start); exp f = e^(d*z); exp2 f = e^(d*z^2).
+                     * Components 0/1 are not the parameters.
+                     */
                     float z = (R3D(0x22C0) & (1u << 10))
                         ? sqrtf(p_eye[0] * p_eye[0] + p_eye[1] * p_eye[1] +
                                 p_eye[2] * p_eye[2])
@@ -8146,19 +8123,13 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 uint32_t hdr_dw, src_po, dst_po, bbm_clip_tl, bbm_clip_br;
 
                 /*
-                 * A clear control bit does NOT mean "use the SRC_/DST_
-                 * PITCH_OFFSET register": it selects DEFAULT_PITCH_OFFSET.
-                 * Getting this wrong only shows on the first frame of a
-                 * window drag, because from frame 2 the guest happens to
-                 * leave DST_PITCH_OFFSET equal to the default — but that
-                 * first save lands at a stale pitch and the drag then
-                 * copies the damage forward every frame.
+                 * A clear control bit does not mean "use the
+                 * SRC_/DST_PITCH_OFFSET register": it selects
+                 * DEFAULT_PITCH_OFFSET.
                  *
-                 * body_dw is the packet's OWN declared length, not the
-                 * header's -- a header implied by the GMC bits (up to 6
-                 * dwords) can be longer than body_dw says, so every
-                 * conditional read here is bounds-checked (qemu#20)
-                 * before it happens, not after.
+                 * body_dw is the packet's declared length, which the GMC
+                 * bits' header (up to 6 dwords) can exceed, so each
+                 * conditional dword is checked before it is read.
                  */
                 if (!ppc_mac_gpu_bbm_header(d, body_dw,
                                              s->regs.default_pitch_offset,
@@ -8190,7 +8161,10 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 if ((src_po >> 30) & 1) {
                     mc_register_tiled_surface(s, src_offset, src_pitch, "BBM_src");
                 }
-                /* dst_macro_tile/src_macro_tile no longer used — MC handles tiling */
+                /*
+                 * Tiling is the memory controller's work: no per-blit
+                 * flags.
+                 */
                 uint32_t bpp = gmc_dst_bpp(gmc);
 
                 if (dst_pitch == 0 || src_pitch == 0) {
@@ -8710,13 +8684,9 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 uint32_t color;
 
                 /*
-                 * body_dw is the packet's OWN declared length; the brush
-                 * colour read below is what used to run unbounded (qemu#20)
-                 * -- an idx that overran body_dw made num_fills = (body_dw -
-                 * idx) / 2 underflow into a huge unsigned count, turning the
-                 * fill loop after this block into an effectively unbounded
-                 * OOB read. Every conditional read is now bounds-checked
-                 * before it happens.
+                 * Each conditional dword is checked against body_dw before
+                 * it is read, so idx never passes it and num_fills cannot
+                 * underflow.
                  */
                 if (!ppc_mac_gpu_pm_header(d, body_dw,
                                             s->regs.default_pitch_offset,
@@ -9243,13 +9213,11 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
             } else if (opcode == 0x32) {
                 /*
                  * 3D_CLEAR_ZMASK (d[0] first tile, d[1] tile count, d[2]
-                 * mask value).  With Z compression on (ZSTENCILCNTL bits
-                 * 28/31, as Warcraft III runs) a depth clear only resets the
-                 * tile-status "Z mask"; cleared tiles then read back as
-                 * RB3D_DEPTHCLEARVALUE.  Compression is not modelled, so
-                 * store the clear value into the depth buffer itself.  This
-                 * opcode used to be run as an indirect buffer at GPU address
-                 * d[0] - i.e. the front buffer's pixels executed as PM4.
+                 * mask value). With Z compression on (ZSTENCILCNTL bits
+                 * 28/31) a depth clear only resets the tile-status Z mask,
+                 * and cleared tiles read back as RB3D_DEPTHCLEARVALUE.
+                 * Compression is not modelled, so the clear value is stored
+                 * into the depth buffer itself.
                  */
                 r200_clear_depth_buffer(s);
 
@@ -9295,10 +9263,11 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
 
             i += body_adv;
         } else {
-            /* Type 1 (legacy): always 2 body dwords -- bits [29:16] are a
-             * register index there, not a count (qemu#1: this used to read
-             * them as one, misaligning every packet after a type-1 header).
-             * Register-write semantics remain unimplemented. */
+            /*
+             * Type 1 (legacy): always 2 body dwords; bits [29:16] are a
+             * register index, not a count. Its register writes are not
+             * implemented.
+             */
             i += 2;
         }
 
@@ -9806,13 +9775,9 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
     }
 
     /*
-     * qemu#1 (reopened): discriminating test for the manager's off-by-32-
-     * bytes read-window hypothesis. If the IB fetch window sits 8 dwords
-     * too low, most IBs would start with what's actually the tail of
-     * whatever precedes them in memory -- usually the previous IB's type-2
-     * NOP padding (0x80000000), so this should show mostly NOPs at [0] if
-     * the hypothesis holds, real headers if it doesn't. With PPCMAC_DIAG,
-     * logged for every IB (not just deferred ones).
+     * The first dword of an IB tells whether the fetch window is placed
+     * right: a window set too low starts in the padding before the IB
+     * (type-2 NOPs). Logged for every IB with PPCMAC_DIAG.
      */
     if (gpu_diag_on()) {
         /*
@@ -10531,11 +10496,9 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
         break;
     case R200_CRTC_VLINE_CRNT_VLINE: {
         /*
-         * A scanline that walks with time.  The line the beam is on is
-         * reported in bits [26:16]; bits [10:0] are the line the guest
-         * asked to be told about, which it wrote here.  The current line
-         * used to be returned in the low bits, where nothing reads it, so
-         * anything waiting for a scanline saw zero for ever.
+         * A scanline that walks with time. The beam's line is reported in
+         * bits [26:16], where the guest waits for it; bits [10:0] are the
+         * line the guest asked to be told about, as it wrote it.
          */
         uint32_t vtotal = (s->regs.crtc_v_total_disp & 0x7FF) + 1;
         if (vtotal == 0) vtotal = 628; /* safety */
@@ -11397,10 +11360,10 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
         /* Acknowledge the reset request, but don't actually reset much */
         trace_ppc_mac_gpu_soft_reset(val);
         if (val & (1 << 0)) { /* SOFT_RESET_CP */
-            /* qemu#1: the CP itself is being reset -- a staged partial
-             * packet (see ring_stage_dw's declaration) belongs to a
-             * command stream the guest is explicitly abandoning here,
-             * same as a CP_RB_BASE/CNTL/RPTR reinit. */
+            /*
+             * The CP is reset: a staged partial packet belongs to a command
+             * stream the guest is abandoning.
+             */
             s->cp.ring_stage_len = 0;
             ppc_mac_gpu_cp_drop_carry(s);
         }
@@ -11724,13 +11687,11 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
 
     /* CP - command processor */
     case R200_CP_RB_BASE:
-        /* qemu#1: the guest only (re)writes BASE/CNTL/RPTR when setting up
-         * or reinitializing the ring, never during ordinary operation --
-         * RPTR is otherwise CP-maintained. A staged partial packet (see
-         * ring_stage_dw's declaration) is meaningless once that happens:
-         * it was read relative to the OLD base/position, so drop it
-         * rather than prepend stale bytes to the reinitialized ring's
-         * first real traffic. */
+        /*
+         * The guest writes BASE, CNTL and RPTR only to set up the ring, and
+         * RPTR is otherwise the CP's. A staged partial packet was read
+         * relative to the old ring: drop it.
+         */
         s->cp.ring_stage_len = 0;
         ppc_mac_gpu_cp_drop_carry(s);
         s->regs.cp_rb_base = val;
@@ -11742,13 +11703,11 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
         ppc_mac_gpu_rptr_writeback(s);
         break;
     case R200_CP_RB_CNTL:
-        /* qemu#1: only a ring-SIZE change (bits[5:0], rb_bufsz -- the only
-         * part of this register ppc_mac_gpu_process_ring_buffer reads)
-         * actually reinitializes the ring; the rest (RB_NO_UPDATE,
-         * RB_BLKSZ, MAX_FETCH, ...) are writeback/fetch policy that a
-         * driver can legitimately change mid-stream without abandoning a
-         * packet already staged. See RB_BASE above for why a real
-         * reinit clears the stage. */
+        /*
+         * Only a change of ring size (bits [5:0]) sets up a new ring; the
+         * other fields are writeback and fetch policy, which a driver may
+         * change while a packet is staged.
+         */
         if (((uint32_t)val & 0x3F) != (s->regs.cp_rb_cntl & 0x3F)) {
             s->cp.ring_stage_len = 0;
             ppc_mac_gpu_cp_drop_carry(s);
@@ -11757,7 +11716,7 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
         gpu_debug_log("CP_SETUP RB_CNTL=0x%08x (log2size=%u)", (uint32_t)val, (uint32_t)val & 0x3f);
         break;
     case R200_CP_RB_RPTR:
-        s->cp.ring_stage_len = 0; /* qemu#1: ring reinit, see RB_BASE above */
+        s->cp.ring_stage_len = 0; /* a new ring, see RB_BASE above */
         ppc_mac_gpu_cp_drop_carry(s);
         s->regs.cp_rb_rptr = val;
         ppc_mac_gpu_rptr_writeback(s);
@@ -11798,10 +11757,11 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
             ppc_mac_gpu_process_ring_buffer(s, old_rptr, val);
         }
 
-        /* cp_rb_rptr was already advanced, by exactly what was consumed in
-         * complete packets, inside ppc_mac_gpu_process_ring_buffer -- an
-         * incomplete trailing packet is left in guest ring memory rather
-         * than acknowledged (qemu#1). */
+        /*
+         * ppc_mac_gpu_process_ring_buffer advances cp_rb_rptr by the
+         * complete packets only: an incomplete last packet stays in the
+         * ring, not acknowledged.
+         */
         ppc_mac_gpu_rptr_writeback(s);
         /* Bump CSQ stat counter so the kext's "wait for CSQ change" poll
          * sees a different value after we process commands. */
@@ -11810,22 +11770,15 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
     }
     case R200_CP_ME_CNTL: {
         /*
-         * Bit 28 as ME_HALT: no public source.  AMD's register guide and the
+         * Bit 28 as ME_HALT: no public source. AMD's register guide and the
          * Linux and X.Org headers give pre-R600 cards no halt bit here, and
-         * have CP_ME_CNTL at 0x07d0.  The behaviour is kept until a run on
-         * the real driver shows whether the bit is ever set: me_halt= in the
-         * PM4 totals counts it.
+         * have CP_ME_CNTL at 0x07d0. The behaviour is kept until a run on
+         * the real driver shows whether the bit is ever set: me_halt= in
+         * the PM4 totals counts it.
          *
-         *
-         * qemu#1: WPTR writes made while ME_HALT was set are stored
-         * (cp_rb_wptr advances) but never dispatched -- the WPTR handler
-         * above only calls ppc_mac_gpu_process_ring_buffer() when the
-         * microengine is running. Nothing previously resumed that
-         * backlog on the halt->run transition, so it sat in the ring
-         * forever unless the guest happened to write WPTR again after
-         * unhalting (which it has no reason to do if it was already
-         * waiting for the halted work to finish). Drain [RPTR, WPTR)
-         * here exactly as a WPTR write would, the moment ME_HALT clears.
+         * WPTR writes made while halted are stored but not run, and the
+         * guest has no reason to write WPTR again, so clearing the halt
+         * runs [RPTR, WPTR) as a WPTR write would.
          */
         bool was_halted = s->regs.cp_me_cntl & (1 << 28);
         bool now_halted = val & (1 << 28);
@@ -12535,7 +12488,7 @@ static void ppc_mac_gpu_reset(DeviceState *dev)
     s->reset_gen++;
     memset(&s->regs, 0, sizeof(s->regs));
     s->hwc_w = s->hwc_h = s->hwc_idx = 0;
-    s->cp.ring_stage_len = 0; /* qemu#1: don't resume a stale partial packet */
+    s->cp.ring_stage_len = 0; /* a stale partial packet is not resumed */
     s->bbm_hdr_n = 0;
     ppc_mac_gpu_cp_drop_carry(s);
     s->regs.regs_3d[R200_3D_IDX(0x3230)] = 0xFFFFFFFFu;  /* DEPTHCLEARVALUE */
@@ -13387,12 +13340,9 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
         return -1;
     }
     /*
-     * qemu#1: a malformed/corrupted snapshot must not be trusted with
-     * ring_stage_len -- the next ring update uses it directly in a
-     * malloc/memcpy size (ppc_mac_gpu_process_ring_buffer). The in-
-     * process invariant (leftover < packet_dw <= 16385, enforced by an
-     * assert at the one place that writes it) only holds for state this
-     * emulator staged itself; migration input gets no such guarantee.
+     * A damaged snapshot must not set the staged lengths: they are used as
+     * copy sizes, and only state staged by this device is known to be in
+     * bounds.
      */
     if (!r300_cp_stage_valid(&s->cp)) {
         error_report("%s: corrupt snapshot: ring_stage_len %u",
@@ -13409,14 +13359,8 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
 }
 
 /*
- * qemu#1: a ring packet staged because it outgrew the ring's own usable
- * capacity -- see ring_stage_dw's declaration. A subsection, not plain
- * fields on the parent: ring_stage_len is 0 on the overwhelming majority
- * of snapshots (nothing was mid-deferral at save time), and .needed skips
- * writing it there, so an old snapshot without this subsection loads
- * exactly as before -- ring_stage_len stays at its post-reset default of
- * 0 -- rather than needing a version bump that would invalidate every
- * snapshot taken before this fix.
+ * A ring packet longer than the ring, staged. A subsection, sent only when
+ * something is staged, so that snapshots without it still load.
  */
 static bool ppc_mac_gpu_ring_stage_needed(void *opaque)
 {

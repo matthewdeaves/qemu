@@ -71,20 +71,12 @@ static inline bool ppc_mac_gpu_bbm_header(const uint32_t *d, uint32_t body_dw,
 }
 
 /*
- * CNTL_PAINT_MULTI (qemu#20): same shape of bug as BITBLT_MULTI above, but
- * worse in effect -- the unguarded brush-colour read could push idx past
- * body_dw, and the caller's num_fills = (body_dw - idx) / 2 then underflows
- * to a huge unsigned value, turning the fill loop into an effectively
- * unbounded OOB read (not just one or two stray dwords). Every conditional
- * read is gated the same way as ppc_mac_gpu_bbm_header, so idx can never
- * exceed body_dw on return.
+ * CNTL_PAINT_MULTI: as BITBLT_MULTI above, each conditional dword is read
+ * only if body_dw holds it, so idx never passes body_dw and the caller's
+ * (body_dw - idx) / 2 cannot underflow.
  *
- * Precondition: body_dw >= 1 (same as ppc_mac_gpu_bbm_header). The only
- * caller enforces this via its own body_dw >= 3 dispatch guard. The
- * source-clip word (GMC bit 2) is skipped, not read, so it does not need
- * its own bounds check -- but a packet that sets that bit without actually
- * having the word is (silently) treated as if it did; that word is never
- * used for anything, so no value ever comes from beyond body_dw.
+ * Precondition: body_dw >= 1; the only caller requires 3. The source-clip
+ * word (GMC bit 2) is skipped, not read.
  */
 static inline bool ppc_mac_gpu_pm_header(const uint32_t *d, uint32_t body_dw,
                                          uint32_t default_po,
