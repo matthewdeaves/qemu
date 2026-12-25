@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'hw/display/ppc_mac_gpu.c').read_text()
 start = source.index(
     'static bool ppc_mac_gpu_bbm_header(const uint32_t *d, uint32_t body_dw,')
-end = source.index('static uint32_t ppc_mac_gpu_pm4_packet_dw(', start)
+end = source.index('/*\n * Packets that were not there whole.', start)
 code = source[start:end]
 assert 'static bool ppc_mac_gpu_pm_header(' in code, \
     'ppc_mac_gpu_pm_header moved or was removed -- update this slice'

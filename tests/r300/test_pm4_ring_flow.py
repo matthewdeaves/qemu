@@ -3,7 +3,7 @@
 """qemu#1 regression: ring-buffer flow control must never strand RPTR.
 
 Extracts the real ppc_mac_gpu_process_ring_buffer (plus the packet walker
-it calls, ppc_mac_gpu_process_pm4/ppc_mac_gpu_pm4_packet_dw) from production
+it calls, ppc_mac_gpu_process_pm4/r300_pm4_packet_dw) from production
 code, the same technique test_pm4_ring.py and test_pm4_ib.py use -- so the
 flow-control decisions under test are the actual shipped control flow.
 
@@ -115,7 +115,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SRC_PATH = ROOT / 'hw/display/ppc_mac_gpu.c'
 source = SRC_PATH.read_text()
 
-start = source.index('static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)')
+start = source.index('/*\n * Packets that were not there whole.')
 end = source.index('/*\n * Dispatches one already-validated', start)
 walker = source[start:end]
 assert 'if (packet_dw > size_dw - i) {' in walker and 'break;' in walker, \
@@ -194,7 +194,7 @@ assert 'ring_stage_len > ARRAY_SIZE(s->ring_stage_dw)' in post_load, \
     'ppc_mac_gpu_post_load no longer bounds-checks a restored ' \
     'ring_stage_len -- a malformed snapshot could drive an OOB read/copy ' \
     'the next time the ring is processed'
-assert 'ppc_mac_gpu_pm4_packet_dw(s->ring_stage_dw[0])' in post_load, \
+assert 'r300_pm4_packet_dw(s->ring_stage_dw[0])' in post_load, \
     'ppc_mac_gpu_post_load no longer validates a restored stage is ' \
     'shorter than its own header\'s declared packet length'
 
@@ -321,7 +321,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
             executed_body = executed_body * 31 + pm4_data[i + k];
         }
     }
-    return i + ppc_mac_gpu_pm4_packet_dw(hdr) - 1;
+    return i + r300_pm4_packet_dw(hdr) - 1;
 }
 '''
 

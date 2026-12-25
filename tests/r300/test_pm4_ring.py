@@ -2,9 +2,9 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """qemu#1 regression: an incomplete PM4 packet must not be acknowledged.
 
-Extracts the real ppc_mac_gpu_process_pm4 (the packet-framing walker) and
-ppc_mac_gpu_pm4_packet_dw (its length function) from production code, the
-same technique test_cp_reads.py uses for the CP readers -- so the framing
+Extracts the real ppc_mac_gpu_process_pm4 (the packet-framing walker) from
+production code (packet lengths are r300/r300_pm4.h, which test_pm4_framing.c
+calls directly), the same technique test_cp_reads.py uses for the CP readers -- so the framing
 decision under test (whether an incomplete packet is left unconsumed) is
 the actual shipped control flow, not a second implementation of it.
 
@@ -15,7 +15,7 @@ is deliberately NOT extracted. This file supplies a recording test double
 for it instead -- exactly the split qemu#1's own review recommended, and
 the reason ppc_mac_gpu_process_pm4 was refactored to call out to a named
 function in the first place. The test double's contract (advance by
-exactly ppc_mac_gpu_pm4_packet_dw(hdr) - 1 body dwords, matching what
+exactly r300_pm4_packet_dw(hdr) - 1 body dwords, matching what
 every real dispatch branch is verified to do) is independent of the
 framing bug: this test cannot pass by accident just because the stub is
 lenient, since the walker's own break/bounds check is real production
@@ -36,11 +36,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / 'hw/display/ppc_mac_gpu.c').read_text()
-start = source.index('static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)')
+start = source.index('/*\n * Packets that were not there whole.')
 end = source.index('/*\n * Dispatches one already-validated', start)
 code = source[start:end]
-assert 'return r300_pm4_packet_dw(hdr);' in code, \
-    'ppc_mac_gpu_pm4_packet_dw moved or changed shape -- update the slice'
 assert 'if (packet_dw > size_dw - i) {' in code and 'break;' in code, \
     'ppc_mac_gpu_process_pm4 no longer breaks on an incomplete packet -- ' \
     'update the slice (or this IS the qemu#1 regression -- do not "fix" ' \
@@ -84,7 +82,7 @@ static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *d,
 
 checks = r'''
 /* The test double for ppc_mac_gpu_pm4_dispatch: the walker only ever calls
- * this once ppc_mac_gpu_pm4_packet_dw(hdr) dwords are confirmed to fit, so
+ * this once r300_pm4_packet_dw(hdr) dwords are confirmed to fit, so
  * it can unconditionally advance by that packet's own body length --
  * exactly the contract every real dispatch branch is verified (by the
  * qemu#1 review) to uphold. Records what it was asked to execute, so tests
@@ -102,32 +100,13 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
     (void)s; (void)pm4_data; (void)size_dw; (void)type;
     assert(executed_n < MAX_EXECUTED);
     executed_hdr[executed_n++] = hdr;
-    return i + ppc_mac_gpu_pm4_packet_dw(hdr) - 1;
+    return i + r300_pm4_packet_dw(hdr) - 1;
 }
 
 static uint32_t run_walker(uint32_t *ring, uint32_t size_dw)
 {
     executed_n = 0;
     return ppc_mac_gpu_process_pm4(NULL, ring, size_dw);
-}
-
-static void check_packet_dw(void)
-{
-    /* Type 0, count field 0 -> 1 body dword (a single register write). */
-    assert(ppc_mac_gpu_pm4_packet_dw(0x00000000u) == 2);
-    /* Type 0, count field 3 -> 4 body dwords (qemu#1's own repro shape:
-     * one packet writing four consecutive scratch registers). */
-    assert(ppc_mac_gpu_pm4_packet_dw(0x00030578u) == 5);
-    /* Type 1 (legacy): always 3 total, regardless of bits [29:16] -- this
-     * is qemu#1's second bug: the old code read those bits as a count. */
-    assert(ppc_mac_gpu_pm4_packet_dw(0x4FFF0000u) == 3);
-    assert(ppc_mac_gpu_pm4_packet_dw(0x40000000u) == 3);
-    /* Type 2 (NOP): always 1 (header only), any payload bits ignored. */
-    assert(ppc_mac_gpu_pm4_packet_dw(0xBFFFFFFFu) == 1);
-    /* Type 3, count field 0 -> 2 total (header + 1 body dword). */
-    assert(ppc_mac_gpu_pm4_packet_dw(0xC0000000u) == 2);
-    assert(ppc_mac_gpu_pm4_packet_dw(0xC0050000u) == 7);
-    puts("pm4_packet_dw: PASS");
 }
 
 /*
@@ -232,7 +211,6 @@ static void check_complete_prefix_incomplete_tail(void)
 
 int main(void)
 {
-    check_packet_dw();
     check_split_type0_not_reparsed();
     check_split_type3_and_header_only();
     check_split_type1_then_marker();

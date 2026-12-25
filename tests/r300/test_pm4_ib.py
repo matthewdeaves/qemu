@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 source = (ROOT / "hw/display/ppc_mac_gpu.c").read_text()
-start = source.index("static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)")
+start = source.index('/*\n * Packets that were not there whole.')
 walker = source[start:source.index("/*\n * Dispatches one already-validated",
                                    start)]
 start = source.index("static struct {\n    bool valid, deferred;")
@@ -90,7 +90,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
     uint32_t *data, uint32_t size, uint32_t hdr, uint32_t type, uint32_t i)
 {
     (void)s;
-    uint32_t n = ppc_mac_gpu_pm4_packet_dw(hdr) - 1;
+    uint32_t n = r300_pm4_packet_dw(hdr) - 1;
     assert(n <= size - i);
     if (type == 0) {
         for (uint32_t k = 0; k < n; k++) {

@@ -8051,11 +8051,6 @@ static bool ppc_mac_gpu_pm_header(const uint32_t *d, uint32_t body_dw,
     return true;
 }
 
-static uint32_t ppc_mac_gpu_pm4_packet_dw(uint32_t hdr)
-{
-    return r300_pm4_packet_dw(hdr);
-}
-
 /*
  * Packets that were not there whole.  Every one is counted; the first few of
  * each kind are logged, with the host's time, to be set beside other logs.
@@ -8100,7 +8095,7 @@ static uint32_t ppc_mac_gpu_process_pm4(PPCMacGPUState *s,
     while (i < size_dw) {
         uint32_t hdr = pm4_data[i];
         uint32_t type = (hdr >> 30) & 3;
-        uint32_t packet_dw = ppc_mac_gpu_pm4_packet_dw(hdr);
+        uint32_t packet_dw = r300_pm4_packet_dw(hdr);
 
         /* The stream is lost: nothing further in this buffer is written. */
         if (r300_pm4_is_runaway(hdr)) {
@@ -13712,7 +13707,7 @@ static int ppc_mac_gpu_post_load(void *opaque, int version_id)
         return -1;
     }
     if (s->ring_stage_len > 0) {
-        uint32_t packet_dw = ppc_mac_gpu_pm4_packet_dw(s->ring_stage_dw[0]);
+        uint32_t packet_dw = r300_pm4_packet_dw(s->ring_stage_dw[0]);
         if (s->ring_stage_len >= packet_dw) {
             error_report("ppc-mac-gpu: corrupt snapshot: ring_stage_len %u "
                          "is not shorter than its own header's packet "
