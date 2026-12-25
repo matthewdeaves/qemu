@@ -73,12 +73,15 @@ static void same_as_fresh(void)
 
         for (unsigned step = 0; step < 60; step++) {
             unsigned r = step % READ_BY;
-            uint32_t addr = read_by[r].addr + 4 * (rnd() % read_by[r].n % 8);
+            /* mostly the slots the four short nodes use */
+            uint32_t addr = read_by[r].addr +
+                            4 * (rnd() % read_by[r].n % (step & 8 ? 8 : 32));
             const char *err, *want_err;
             uint32_t id;
             bool ow_ar;
 
-            if (r != 0 && r != 1 && r != 2 && r != 5) {
+            /* 0 to 2 lay out the nodes; random ones give no program */
+            if (r > 2) {
                 uint32_t flip = 1u << rnd() % 32;
 
                 r300_state_write(&st, addr, r300_reg(&st, addr) ^
@@ -127,7 +130,7 @@ int main(void)
     /* What was just translated is still there. */
     assert(r300_us_msl_cached(&st, &d, &id, &ow_ar, &err) == msl);
     assert(id == last_id);
-    printf("fragment program cache: %u kept of %u PASS\n",
+    printf("fragment program cache: %u kept of %d PASS\n",
            r300_us_cache_entries(), R300_US_CACHE_MAX * 2 + 10);
     same_as_fresh();
     return 0;
