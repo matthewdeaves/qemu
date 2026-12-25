@@ -1,10 +1,12 @@
-/* Raw mac99 firmware image: loaded at 0xfff00000, entered at +0x100. */
+/* Loaded into RAM by -device loader and entered at 1 MB (run.py). */
 ENTRY(_start)
 SECTIONS
 {
-    . = 0xfff00000;
-    .head : { . += 0x100; KEEP(*(.text.start)) }
-    .text : { *(.text .text.*) }
+    . = 0x00100000;
+    .text : { KEEP(*(.text.start)) *(.text .text.*) }
     .rodata : { *(.rodata .rodata.* .sdata2 .sdata2.*) }
+    . = ALIGN(4096);    /* writes next to code would cost retranslation */
+    .data : { *(.data .data.* .sdata .sdata.*) }
+    .bss : { *(.bss .bss.* .sbss .sbss.*) *(COMMON) }
     /DISCARD/ : { *(.comment) *(.eh_frame) }
 }

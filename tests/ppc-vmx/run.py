@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build vmx_test.c as a raw mac99 firmware image, run it, report results.
+"""Build vmx_test.c for a bare mac99, run it, report results.
 
 usage: run.py [--diff] [path/to/qemu-system-ppc]
 
@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -64,9 +65,18 @@ def build(out):
     elf = os.path.join(out, 'vmx_test.elf')
     subprocess.check_call([tool('ld.lld'), '-T', os.path.join(HERE, 'link.ld'),
                            '-o', elf] + objs)
-    img = os.path.join(out, 'vmx_test.bin')
-    subprocess.check_call([tool('llvm-objcopy'), '-O', 'binary', elf, img])
-    return img
+    return elf
+
+
+def boot_args(out, elf):
+    """QEMU's arguments to run elf from RAM.  It cannot run from the boot ROM:
+    mac99 has its NVRAM at 0xfff04000, over whatever an image has there."""
+    # reset enters at 0xfff00100: lis r3,0x10; mtctr r3; bctr
+    jump = os.path.join(out, 'jump.bin')
+    with open(jump, 'wb') as f:
+        f.write(bytes(0x100) +
+                struct.pack('>III', 0x3c600010, 0x7c6903a6, 0x4e800420))
+    return ['-bios', jump, '-device', f'loader,file={elf}']
 
 
 class Monitor:
@@ -131,7 +141,7 @@ def run_image(img, out, host=None):
     if host is not None:
         env['PPC_VMX_HOST'] = host
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '64',
-                          '-bios', img, '-display', 'none', '-serial', 'none',
+                          *boot_args(out, img), '-display', 'none', '-serial', 'none',
                           '-audio', 'none',
                           '-monitor', f'unix:{sock},server=on,wait=off'],
                          stdout=subprocess.DEVNULL, env=env)

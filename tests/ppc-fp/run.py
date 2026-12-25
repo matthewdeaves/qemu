@@ -62,11 +62,7 @@ def build(out):
         objs.append(obj)
     elf = os.path.join(out, 'fp_test.elf')
     subprocess.check_call([vmx.tool('ld.lld'), '-T',
-                           os.path.join(HERE, 'link.ld'), '-o', elf] + objs)
-    # reset enters at 0xfff00100: lis r3,0x10; mtctr r3; bctr
-    with open(os.path.join(out, 'jump.bin'), 'wb') as f:
-        f.write(bytes(0x100) +
-                struct.pack('>III', 0x3c600010, 0x7c6903a6, 0x4e800420))
+                           os.path.join(VMX, 'link.ld'), '-o', elf] + objs)
     return elf
 
 
@@ -79,8 +75,7 @@ def run_image(img, out, strict):
         os.unlink(sock)
     env = dict(os.environ, PPC_STRICT_FP='1' if strict else '0')
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '128',
-                          '-bios', os.path.join(out, 'jump.bin'),
-                          '-device', f'loader,file={img}',
+                          *vmx.boot_args(out, img),
                           '-display', 'none', '-serial', 'none',
                           '-audio', 'none',
                           '-monitor', f'unix:{sock},server=on,wait=off'],
