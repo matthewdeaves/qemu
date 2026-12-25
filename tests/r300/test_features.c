@@ -163,6 +163,10 @@ static void rendering_completeness(void)
     CHECK(p.tex[0].dim == R300_TEXDIM_3D && p.tex[0].depth == 4 && p.tex[0].size_bytes == 1024,
           "3D unit dim %u depth %u size %u", p.tex[0].dim, p.tex[0].depth, p.tex[0].size_bytes);
     r300_draw_free(&p);
+    r300_state_write(&st, 0x4480, 7 | (7u << 11) | (15u << 22));           /* 8x8x32768 */
+    r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err);
+    CHECK(p.tex[0].depth == 2048, "3D unit depth %u past the limit", p.tex[0].depth);
+    r300_draw_free(&p);
     r300_state_write(&st, 0x44C0, 0x0C | (2u << 25));                      /* cube */
     r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err);
     CHECK(p.tex[0].dim == R300_TEXDIM_CUBE && p.tex[0].size_bytes == 6 * 32 * 8,

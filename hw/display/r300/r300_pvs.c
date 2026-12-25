@@ -288,7 +288,9 @@ static void pvs_write(PVSCtx *c, const R300PVSDest *d, const float r[4])
         for (int i = 0; i < 4; i++) {
             if (mask & (1u << i)) {
                 float f = floorf(r[i]);
-                c->r.a0[i] = f < -256.0f ? -256 : f > 255.0f ? 255 : (int)f;
+                /* not-a-number fails both tests and must not reach (int) */
+                c->r.a0[i] = f >= 255.0f ? 255 : f <= -256.0f ? -256 :
+                             f == f ? (int)f : 0;
             }
         }
         return;

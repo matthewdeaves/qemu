@@ -717,7 +717,10 @@ static void set_textures(const R300State *st, R300DrawPacket *pkt)
         if (t->dim > R300_TEXDIM_CUBE) {
             t->dim = R300_TEXDIM_2D;
         }
-        t->depth = t->dim == R300_TEXDIM_3D ? 1u << ((f0 >> 22) & 0xF) : 1;
+        /* log2 of the depth; 2048, as wide and high, is all the card has */
+        uint32_t log_depth = (f0 >> 22) & 0xF;
+        t->depth = t->dim != R300_TEXDIM_3D ? 1 :
+                   1u << (log_depth < 11 ? log_depth : 11);
         {
             /* NUM_LEVELS counts the levels below the base, up to 1x1x1 */
             uint32_t big = t->width > t->height ? t->width : t->height, chain = 1;

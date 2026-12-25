@@ -103,6 +103,17 @@ static void pvs_sources(void)
     }
 }
 
+/* A0 = not-a-number is no number: it indexes nothing away from the base. */
+static void pvs_a0_nan(void)
+{
+    const uint32_t code[] = {
+        DST(D_A0, 0), I0_Y, ZERO, 0,
+        DST(D_OUT, 0), SRC(CONST, 0) | REL, ZERO, 0,
+    };
+
+    assert(run(code, 2, __builtin_nanf("")) == 200);
+}
+
 /* A write past a register file, or before it, goes nowhere. */
 static void pvs_destinations(void)
 {
@@ -334,6 +345,7 @@ static void builder_full(void)
 int main(void)
 {
     pvs_sources();
+    pvs_a0_nan();
     pvs_destinations();
     pvs_temp_count();
     pvs_code_end();

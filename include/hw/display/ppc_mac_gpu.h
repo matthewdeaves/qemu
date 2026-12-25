@@ -410,7 +410,7 @@ struct R200Vertex;
 
 /* RBBM_STATUS bits */
 #define R200_RBBM_FIFOCNT_MASK         0x007F
-#define R200_RBBM_ACTIVE               (1 << 31)
+#define R200_RBBM_ACTIVE               (1u << 31)
 
 /* CRTC_STATUS bits */
 #define R200_CRTC_VBLANK_SAVE          (1 << 1)
