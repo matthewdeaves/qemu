@@ -22,6 +22,7 @@ if [ "$(uname)" = Darwin ]; then
         { echo "sound is not muted; not started" >&2; exit 1; }
 fi
 
+NICE=${NICE:-0}                # a measurement: not at low priority
 . "$(dirname "$0")/boot-common.sh"
 boot_setup
 : > "$out/serial.log"
