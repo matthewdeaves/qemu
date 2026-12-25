@@ -294,6 +294,27 @@ void r300_aa_positions(const R300State *st, float pos[6][2]);
 uint32_t r300_msaa_offset(uint32_t x, uint32_t y, uint32_t ns,
                           uint32_t pitch_px, uint32_t bpp, uint32_t sample);
 
+/*
+ * Bytes such a buffer occupies: the width rounded up to whole 4-pixel
+ * micro tiles and the height to whole 8-row bands.  Every offset of a
+ * pixel with x < pitch_px and y < rows is below it.  0 for a sample count
+ * r300_msaa_offset has no layout for, and for an empty surface.
+ */
+uint64_t r300_msaa_size(uint32_t pitch_px, uint32_t rows, uint32_t ns,
+                        uint32_t bpp);
+
+/*
+ * Rewrite a 32bpp depth buffer in place between the renderer's lines and
+ * the card's layout.  The renderer keeps either one line per sample
+ * (rows_ns) or one linear sample, which every sample of the card's layout
+ * gets a copy of.  `avail` is the bytes that may be touched from buf;
+ * returns how many the buffer covers, or 0 with nothing changed if it has
+ * no layout or does not fit.
+ */
+uint64_t r300_zs_convert(uint8_t *buf, uint64_t avail, uint32_t pitch_px,
+                         uint32_t rows, uint32_t ns, bool rows_ns,
+                         bool to_card);
+
 /* Assemble a primitive list (VAP_VF_CNTL.PRIM_TYPE) of n vertices into
  * triangle/line/point list indices; returns the index count (0 for an
  * unsupported type).  list needs room for 3n + 6 entries. */
