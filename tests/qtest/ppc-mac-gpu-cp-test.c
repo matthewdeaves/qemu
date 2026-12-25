@@ -24,6 +24,7 @@
 #define CP_RB_RPTR          0x0710
 #define CP_RB_WPTR          0x0714
 #define CP_RB_RPTR_WR       0x071c
+#define CP_ME_CNTL          0x07d0
 #define RB_RPTR_WR_ENA      (1u << 31)
 #define CP_IB_BASE          0x0738
 #define CP_IB_BUFSZ         0x073c
@@ -156,6 +157,8 @@ static void test_ring_restart(void)
     for (unsigned i = 0; i < ARRAY_SIZE(next); i++) {
         qtest_writel(qts, RING_PHYS + i * 4, next[i]);
     }
+    /* single step on the chip; here the write is only counted */
+    reg_write(qts, CP_ME_CNTL, 0);
     reg_write(qts, CP_RB_WPTR, 2);
     g_assert_cmphex(reg_read(qts, BIOS_1_SCRATCH), ==, 3);
     g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 1);

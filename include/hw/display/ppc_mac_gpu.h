@@ -230,6 +230,13 @@ struct R200Vertex;
 
 /* CP (command processor) - Phase 4 */
 #define R200_CP_ME_CNTL               0x0086
+/*
+ * Where AMD's R5xx acceleration guide has CP_ME_CNTL.  Bit 30 is ME_MODE, 1
+ * (the default) free running and 0 single step, bit 31 steps once.  Writes
+ * are only counted and logged so far.
+ */
+#define R300_CP_ME_CNTL               0x07D0
+#define R300_CP_ME_CNTL_ME_MODE       (1u << 30)
 #define R200_CP_RB_BASE                0x0700
 #define R200_CP_RB_CNTL               0x0704
 #define R200_CP_RB_RPTR_ADDR          0x070C

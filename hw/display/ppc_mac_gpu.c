@@ -8056,6 +8056,7 @@ static struct {
     uint64_t incomplete, ib_cut, ib_zero, ib_changed, ring_wait, ring_staged;
     uint64_t runaway, carried, carry_jumped, carry_reset;
     uint32_t runaway_at;        /* dword of the last one in its buffer */
+    uint64_t me_cntl, me_cntl_step;     /* writes; those without ME_MODE */
 } pm4_miss;
 
 static double ppc_mac_gpu_log_time(void)
@@ -10742,7 +10743,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
         val = s->regs.bus_cntl;
         break;
     case R200_HOST_PATH_CNTL:
-        val = s->regs.host_path_cntl | (1 << 23); /* HDP_SOFT_RESET capable */
+        val = s->regs.host_path_cntl | (1 << 23); /* HDP_APER_CNTL, forced */
         break;
 
     /* RBBM - report idle with 64 free FIFO entries */
@@ -11558,6 +11559,23 @@ static void ppc_mac_gpu_tcl_port_write(PPCMacGPUState *s, hwaddr addr,
 }
 
 
+/* What the guest tells the micro engine; see R300_CP_ME_CNTL. */
+static void ppc_mac_gpu_me_cntl_seen(uint32_t val)
+{
+    static uint32_t last;
+    static unsigned said;
+    bool step = !(val & R300_CP_ME_CNTL_ME_MODE);
+
+    pm4_miss.me_cntl_step += step;
+    if ((!pm4_miss.me_cntl++ || val != last) && said < 20) {
+        said++;
+        qemu_log("ppc-mac-gpu: CP_ME_CNTL <- %08x (%s, not acted on) "
+                 "t=%.2f by %s\n", val, step ? "single step" : "free running",
+                 ppc_mac_gpu_log_time(), cp_submission ? cp_submission : "mmio");
+    }
+    last = val;
+}
+
 static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
                                     uint64_t val, unsigned int size)
 {
@@ -11627,6 +11645,10 @@ static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
         s->regs.mm_index != R200_MM_DATA) {
         ppc_mac_gpu_mmio_write(s, s->regs.mm_index, val, size);
         return;
+    }
+
+    if (unlikely(addr == R300_CP_ME_CNTL)) {
+        ppc_mac_gpu_me_cntl_seen(val);
     }
 
     switch (addr) {
@@ -12964,13 +12986,14 @@ static void ppc_mac_gpu_pm4_totals(void)
              " ring_wait=%"PRIu64" ring_staged=%"PRIu64
              " runaway=%"PRIu64" carried=%"PRIu64" carry_jumped=%"PRIu64
              " carry_reset=%"PRIu64
+             " me_cntl=%"PRIu64" me_cntl_step=%"PRIu64
              " no_xlat command=%"PRIu64" data=%"PRIu64" blit=%"PRIu64
              " scratch=%"PRIu64" rptr=%"PRIu64" query=%"PRIu64"\n",
              ppc_mac_gpu_log_time(), pm4_miss.incomplete,
              pm4_miss.ib_cut, pm4_miss.ib_zero, pm4_miss.ib_changed,
              pm4_miss.ring_wait, pm4_miss.ring_staged,
              pm4_miss.runaway, pm4_miss.carried, pm4_miss.carry_jumped,
-             pm4_miss.carry_reset,
+             pm4_miss.carry_reset, pm4_miss.me_cntl, pm4_miss.me_cntl_step,
              xlat_failed[XK_COMMAND], xlat_failed[XK_DATA],
              xlat_failed[XK_BLIT], xlat_failed[XK_SCRATCH],
              xlat_failed[XK_RPTR], xlat_failed[XK_QUERY]);
