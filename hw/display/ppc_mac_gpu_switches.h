@@ -64,7 +64,6 @@
     X(WB_BE, \
       "write fences and ring pointer back big-endian", \
       "little-endian", true) \
-    X(ASYNC_DRAW, "1: draw on a thread of its own", "off", false) \
     X(ASYNC_FENCE, "0: fences synchronous, 1: deferred", "hybrid", false) \
     X(CSQ, \
       "queue count the guest reads: busy or idle", \

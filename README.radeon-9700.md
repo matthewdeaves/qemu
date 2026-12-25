@@ -200,7 +200,6 @@ also be changed in a running machine from the monitor:
 | `PPCMAC_R300_RINGDUMP` | file: the command ring | off | no |
 | `PPCMAC_SCREAMER_DEBUG` | audio counters | off | no |
 | `PPCMAC_WB_BE` | write fences and ring pointer back big-endian | little-endian | yes |
-| `PPCMAC_ASYNC_DRAW` | 1: draw on a thread of its own | off | no |
 | `PPCMAC_ASYNC_FENCE` | 0: fences synchronous, 1: deferred | hybrid | no |
 | `PPCMAC_CSQ` | queue count the guest reads: busy or idle | busy once after work | no |
 | `PPCMAC_FENCE_WAIT_US` | how long a hybrid fence waits | 250 | no |
