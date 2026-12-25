@@ -3,9 +3,10 @@
 """qemu#1 regression: an incomplete PM4 packet must not be acknowledged.
 
 Extracts the real ppc_mac_gpu_process_pm4 (the packet-framing walker) from
-production code (packet lengths are r300/r300_pm4.h, which test_pm4_framing.c
-calls directly), the same technique test_cp_reads.py uses for the CP readers
--- so the framing decision under test (whether an incomplete packet is left unconsumed) is
+production code (packet lengths are r300/r300_pm4.h, which
+test_pm4_framing.c calls directly), the same technique test_cp_reads.py uses
+for the CP readers -- so the framing decision under test (whether an
+incomplete packet is left unconsumed) is
 the actual shipped control flow, not a second implementation of it.
 
 ppc_mac_gpu_process_pm4 calls out to ppc_mac_gpu_pm4_dispatch once a packet
