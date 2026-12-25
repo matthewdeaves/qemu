@@ -55,6 +55,8 @@ a LaunchAgent in it runs `/Volumes/BENCH/bench.sh`, the script of a second disk
 (`tests/radeon/guest-bench.sh` with the games beside it). Neither disk is in
 this repository. The guest's clock may run slow, and `timedemo` counts guest
 time, so `results.txt` carries the host's time before each line.
-At the end `fps.txt` has one number for each run, `host_fps`: the frames per
-second of the host's time (the guest's `fps` times its run time over the
-host's). Compare the median of the three runs of a demo and mode, A B A B.
+At the end `fps.txt` has one number for each run; compare the median of the
+three runs of a demo and mode, A B A B. It is `host_fps`, the frames per second
+of the host's time, when the guest's lines come over a serial port. Mac OS X
+10.4 gave none here, so on macOS the script reads `~/bench` from the guest's
+overlay and the number is `guest_fps`, by the guest's own clock.

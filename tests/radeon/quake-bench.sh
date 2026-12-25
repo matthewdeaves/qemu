@@ -9,7 +9,7 @@
 # Both are opened read only.  OUT_DIR gets results.txt: each line of the guest
 # with the host's time before it, so that a slow guest clock shows.  SHOTS=N
 # takes a picture every N seconds (it costs speed).  Gives up after SECONDS
-# (14400); the overlay is then kept as OUT_DIR/disk.qcow2.
+# (14400).  Without an 'end done' the overlay is kept as OUT_DIR/disk.qcow2.
 # On macOS it refuses to start unless the sound output is muted.
 set -eu
 
@@ -60,37 +60,62 @@ while kill -0 "$pid" 2>/dev/null && [ "$t" -lt "$secs" ]; do
 done
 collect
 
+gaveup=
 if kill -0 "$pid" 2>/dev/null; then
     boot_shot last
     sleep 5
     kill "$pid"
     wait "$pid" 2>/dev/null || :
-    pid=
-    mv "$tmp/disk.qcow2" "$out/disk.qcow2"
-    echo "gave up after $t s; the guest's disk is $out/disk.qcow2" |
-        tee -a "$out/run.txt"
-    exit 1
+    gaveup=1
+    echo "gave up after $t s" | tee -a "$out/run.txt"
+else
+    echo "the guest shut down after $t s" | tee -a "$out/run.txt"
 fi
 pid=
-echo "the guest shut down after $t s" | tee -a "$out/run.txt"
 
-# One number per run: the guest's frames per second of the host's time, that
-# is, its fps times its run time over the host's between "begin" and "stop".
+# A Mac OS X 10.4 guest here has no serial port to write to, so its results are
+# on its disk.  macOS can read them there.
+res=$out/results.txt
+if ! grep -q ' end done' "$res" && [ "$(uname)" = Darwin ]; then
+    # A failure here must not lose the overlay, which is moved out below.
+    "$qemu/bin/qemu-img" convert -O raw "$tmp/disk.qcow2" "$out/guest.raw" &&
+        hdiutil attach -readonly -nobrowse -mountrandom "$tmp" \
+            -imagekey diskimage-class=CRawDiskImage "$out/guest.raw" \
+            > "$out/attach.txt" || echo "cannot read the guest's disk" >&2
+    for m in "$tmp"/*; do
+        [ -f "$m/Users/test/bench/results.txt" ] || continue
+        cp "$m/Users/test/bench/results.txt" "$out/guest-results.txt"
+        cp -R "$m/Users/test/bench/logs" "$out/"
+        res=$out/guest-results.txt
+    done
+    for m in "$tmp"/*; do
+        [ ! -d "$m" ] || hdiutil detach "$m" >/dev/null || :
+    done
+    rm -f "$out/guest.raw"
+fi
+
+# One number per run.  With the host's time on each line, it is the guest's
+# frames per second of the host's time: its fps times its run time over the
+# host's between "begin" and "stop".  From the guest's disk, where only the
+# guest's time is known, that comes to the guest's fps.
 awk '{
-    for (i = 3; i < NF; i++) {
-        h = substr($1, 6)
-        if ($i == "begin") b[$(i + 1)] = h
-        if ($i == "stop") e[$(i + 1)] = h
+    h = $1 ~ /^host=/
+    for (i = 2; i < NF; i++) {
+        t = h ? substr($1, 6) : $1
+        if ($i == "begin") b[$(i + 1)] = t
+        if ($i == "stop") e[$(i + 1)] = t
         if ($i == "run") {
             n = $(i + 1); wall = substr($(i + 2), 6)
             if (match($0, /[0-9.]+ fps/) && e[n] > b[n])
-                printf "%s host_fps=%.2f\n", n,
+                printf "%s %s=%.2f\n", n, h ? "host_fps" : "guest_fps",
                     substr($0, RSTART, RLENGTH - 4) * wall / (e[n] - b[n])
         }
     }
-}' "$out/results.txt" | tee "$out/fps.txt"
-if ! grep -q ' end done' "$out/results.txt"; then
+}' "$res" | tee "$out/fps.txt"
+
+if ! grep -q ' end done' "$res"; then
     mv "$tmp/disk.qcow2" "$out/disk.qcow2"
     echo "no 'end done' line; see ~/bench on $out/disk.qcow2" >&2
     exit 1
 fi
+[ -z "$gaveup" ] || exit 1
