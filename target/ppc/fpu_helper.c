@@ -3742,10 +3742,27 @@ static inline void fastfp_defer(CPUPPCState *env, uint64_t r, uint32_t op,
     env->fpscr = (env->fpscr & ~(target_ulong)FP_FPRF) | fastfp_fprf(r);
 }
 
+/*
+ * The end of the softfloat path.  An enabled overflow, underflow or inexact
+ * interrupts with frT already written, and the interrupt leaves the helper
+ * without returning: so frT is written here, not only by the caller.  (An
+ * enabled invalid or zero divide has interrupted before this and leaves frT
+ * alone.)
+ */
+static inline uint64_t fastfp_finish(CPUPPCState *env, uint64_t ret,
+                                     uint32_t op_frt, uintptr_t ra)
+{
+    HELPER(compute_fprf_float64)(env, ret);
+    *cpu_fpr_ptr(env, op_frt >> 8) = ret;
+    do_float_check_status(env, true, ra);
+    return ret;
+}
+
 uint64_t HELPER(fastfp_ab)(CPUPPCState *env, uint64_t a, uint64_t b,
-                           uint32_t op)
+                           uint32_t op_frt)
 {
     uintptr_t ra = GETPC();
+    uint32_t op = op_frt & 0xff;
     uint64_t r;
     bool inexact;
 
@@ -3797,15 +3814,14 @@ uint64_t HELPER(fastfp_ab)(CPUPPCState *env, uint64_t a, uint64_t b,
     default:
         div_flags_handler(env, flags, ra); break;
     }
-    HELPER(compute_fprf_float64)(env, ret);
-    do_float_check_status(env, true, ra);
-    return ret;
+    return fastfp_finish(env, ret, op_frt, ra);
 }
 
 uint64_t HELPER(fastfp_acb)(CPUPPCState *env, uint64_t a, uint64_t c,
-                            uint64_t b, uint32_t op)
+                            uint64_t b, uint32_t op_frt)
 {
     uintptr_t ra = GETPC();
+    uint32_t op = op_frt & 0xff;
     static const int mflags[4] = { MADD_FLGS, MSUB_FLGS, NMADD_FLGS, NMSUB_FLGS };
     int kind = (op - PPC_FF_MADD) >> 1;
     bool single = (op - PPC_FF_MADD) & 1;
@@ -3826,7 +3842,5 @@ uint64_t HELPER(fastfp_acb)(CPUPPCState *env, uint64_t a, uint64_t c,
     set_float_exception_flags(0, &env->fp_status);
     uint64_t ret = single ? do_fmadds(env, a, c, b, mflags[kind], ra)
                           : do_fmadd(env, a, c, b, mflags[kind], ra);
-    HELPER(compute_fprf_float64)(env, ret);
-    do_float_check_status(env, true, ra);
-    return ret;
+    return fastfp_finish(env, ret, op_frt, ra);
 }

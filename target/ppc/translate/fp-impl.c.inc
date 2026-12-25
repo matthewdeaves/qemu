@@ -70,7 +70,8 @@ static bool do_helper_acb(DisasContext *ctx, arg_A *a,
         get_fpr(t0, a->fra);
         get_fpr(t1, a->frc);
         get_fpr(t2, a->frb);
-        gen_helper_fastfp_acb(t3, tcg_env, t0, t1, t2, tcg_constant_i32(op));
+        gen_helper_fastfp_acb(t3, tcg_env, t0, t1, t2,
+                              tcg_constant_i32(op | a->frt << 8));
         set_fpr(a->frt, t3);
     } else {
         gen_reset_fpstatus();
@@ -101,7 +102,8 @@ static bool do_helper_ab(DisasContext *ctx, arg_A_tab *a,
     get_fpr(t0, a->fra);
     get_fpr(t1, a->frb);
     if (op >= 0) {
-        gen_helper_fastfp_ab(t2, tcg_env, t0, t1, tcg_constant_i32(op));
+        gen_helper_fastfp_ab(t2, tcg_env, t0, t1,
+                             tcg_constant_i32(op | a->frt << 8));
         set_fpr(a->frt, t2);
     } else {
         gen_reset_fpstatus();
@@ -129,7 +131,8 @@ static bool do_helper_ac(DisasContext *ctx, arg_A_tac *a,
     get_fpr(t0, a->fra);
     get_fpr(t1, a->frc);
     if (op >= 0) {
-        gen_helper_fastfp_ab(t2, tcg_env, t0, t1, tcg_constant_i32(op));
+        gen_helper_fastfp_ab(t2, tcg_env, t0, t1,
+                             tcg_constant_i32(op | a->frt << 8));
         set_fpr(a->frt, t2);
     } else {
         gen_reset_fpstatus();

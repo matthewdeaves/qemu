@@ -44,6 +44,22 @@ stmw_\d:
     restore
     .endr
 
+/*
+ * The program interrupt, for exceptions() in fp_test.c: count it in SPRG1 and
+ * go on after the instruction.
+ */
+    .globl  skip_insn
+skip_insn:
+    mtsprg  0, %r3
+    mfsprg  %r3, 1
+    addi    %r3, %r3, 1
+    mtsprg  1, %r3
+    mfsrr0  %r3
+    addi    %r3, %r3, 4
+    mtsrr0  %r3
+    mfsprg  %r3, 0
+    rfi
+
     .section .rodata
     .globl  lmw_tab
 lmw_tab:

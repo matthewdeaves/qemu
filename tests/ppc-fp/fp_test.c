@@ -18,7 +18,10 @@
 typedef unsigned int u32;
 typedef unsigned long long u64;
 
-/* magic, lfs, stfs, lmw, stmw, a count that goes up while at work */
+/*
+ * magic, lfs, stfs, lmw, stmw, a count that goes up while at work, failures
+ * of exceptions()
+ */
 #define STATUS   ((volatile u32 *)0x00010000)
 #define BEAT     STATUS[5]
 #define BENCH    ((volatile u32 *)0x00010100)
@@ -423,6 +426,95 @@ static void multiple(void)
     STATUS[4] = stmw;
 }
 
+/* One operation on frA = a, frC = c, frB = b, with frT holding SENTINEL. */
+#define XOP(name, insn)                                                      \
+static u64 name(u64 a, u64 c, u64 b, u32 *cr)                                \
+{                                                                            \
+    u64 r = SENTINEL;                                                        \
+    u32 got;                                                                 \
+    __asm__ volatile("lfd 1,%3\n lfd 2,%4\n lfd 3,%5\n lfd 4,%0\n"           \
+                     insn "\n stfd 4,%0\n mfcr %1\n"                          \
+                     : "+m"(r), "=r"(got), "=m"(*cr)                         \
+                     : "m"(a), "m"(c), "m"(b)                                \
+                     : "fr1", "fr2", "fr3", "fr4", "cr1");                   \
+    *cr = (got >> 24) & 0xf;                                                 \
+    return r;                                                                \
+}
+
+#define SENTINEL 0x0123456789abcdefULL
+
+XOP(x_fadd, "fadd 4,1,3")           XOP(x_fmul, "fmul 4,1,2")
+XOP(x_fdivs, "fdivs 4,1,3")         XOP(x_fmadd, "fmadd 4,1,2,3")
+XOP(x_fadd_rc, "fadd. 4,1,3")
+
+extern void skip_insn(void);        /* regs.S: counts in SPRG1 */
+
+static u32 traps_taken(void)
+{
+    u32 n;
+
+    __asm__ volatile("mfsprg %0,1" : "=r"(n));
+    return n;
+}
+
+/*
+ * An enabled overflow, underflow or inexact writes frT and then interrupts.
+ * A record form sets CR1 from FX, FEX, VX and OX, also where the host FPU
+ * could not do the whole operation.
+ */
+static void exceptions(void)
+{
+    static const u64 one = 0x3ff0000000000000ULL, tiny = 0x3970000000000000ULL,
+                     huge = 0x7fe0000000000000ULL, least = 0x0010000000000000ULL,
+                     third = 0x3fd5555555555555ULL, three = 0x4008000000000000ULL;
+    static const struct {
+        u64 (*op)(u64, u64, u64, u32 *);
+        const u64 *a, *c, *b;
+        u32 enable;
+    } cases[] = {
+        { x_fadd, &one, &one, &tiny, 0x08 },        /* XE */
+        { x_fmul, &third, &third, &one, 0x08 },
+        { x_fdivs, &one, &one, &three, 0x08 },
+        { x_fmadd, &third, &third, &one, 0x08 },
+        { x_fmul, &huge, &huge, &one, 0x40 },       /* OE */
+        { x_fmul, &least, &third, &one, 0x20 },     /* UE */
+        { x_fmadd, &huge, &huge, &one, 0x40 },
+    };
+    u32 bad = 0, cr, msr, handler = (u32)skip_insn;
+
+    /* the program interrupt's vector: ba skip_insn */
+    *(volatile u32 *)0x700 = 0x48000002 | (handler & 0x03fffffc);
+    __asm__ volatile("dcbst 0,%0\n sync\n icbi 0,%0\n sync\n isync"
+                     : : "r"(0x700) : "memory");
+    __asm__ volatile("mtsprg 1,%0" : : "r"(0));
+    __asm__ volatile("mfmsr %0" : "=r"(msr));
+    __asm__ volatile("mtmsr %0\n isync" : : "r"(msr | 0x900));  /* FE0, FE1 */
+
+    for (u32 i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        u32 before;
+
+        set_fpscr(0);
+        set_fpscr(cases[i].enable);
+        before = traps_taken();
+        bad += cases[i].op(*cases[i].a, *cases[i].c, *cases[i].b, &cr)
+               == SENTINEL;
+        bad += traps_taken() != before + 1;
+    }
+    __asm__ volatile("mtmsr %0\n isync" : : "r"(msr));
+
+    set_fpscr(0);
+    x_fadd_rc(huge, 0, huge, &cr);
+    bad += cr != 0x9;                       /* FX and OX */
+    set_fpscr(0);
+    x_fadd_rc(one, 0, tiny, &cr);
+    bad += cr != 0x8;                       /* FX */
+    bad += !(mffs() & 0x00020000);          /* FI */
+    x_fadd_rc(one, 0, one, &cr);
+    bad += (mffs() & 0x00020000) != 0;
+    set_fpscr(0);
+    STATUS[6] = bad;
+}
+
 static u32 ticks(void)
 {
     u32 t;
@@ -475,6 +567,7 @@ int main(void)
     sequences();
     conversions();
     multiple();
+    exceptions();
     bench();
     /*
      * Leave an inexact result that nothing has looked at, for run.py to read

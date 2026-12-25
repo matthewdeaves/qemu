@@ -83,7 +83,7 @@ def run_image(img, out, strict):
     try:
         mon = vmx.Monitor(sock)
         vmx.wait_for(mon, STATUS, 0x46505431, STATUS + 5 * 4)
-        status = mon.words(STATUS, 5)
+        status = mon.words(STATUS, 7)
         ticks = mon.words(BENCH, len(BENCHES))
         mon.cmd(f'pmemsave {RECORDS:#x} {SIZE:#x} "{dump}"')
         with open(dump, 'rb') as f:
@@ -152,6 +152,10 @@ def main():
             if words[i]:
                 print(f'FAIL {name} ({run} run): {words[i]} mismatches')
                 fails += words[i]
+    for run, words in (('fast', status), ('strict', strict_status)):
+        if words[6]:
+            print(f'FAIL exceptions ({run} run): {words[6]} checks')
+            fails += words[6]
     if len(fast) != SIZE or len(strict) != SIZE:
         sys.exit('short memory dump')
     differ = compare(fast, strict)
@@ -162,7 +166,7 @@ def main():
     if fpscr != strict_fpscr:
         print(f'FAIL monitor: FPSCR {fpscr}, softfloat {strict_fpscr}')
     print(f'{SIZE // 12} arithmetic cases, {differ} differ from softfloat; '
-          f'{fails} load/store failures')
+          f'{fails} load/store and exception failures')
     return 1 if differ or seq_differ or fails or fpscr != strict_fpscr else 0
 
 
