@@ -42,6 +42,22 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
        timeout: 120, suite: ['unit', 'r300'])
 endforeach
 
+# Buffers of exactly the size asked for, under AddressSanitizer where the
+# compiler has it.
+asan = []
+if cc.links('int main(void) { return 0; }', args: '-fsanitize=address',
+            name: 'AddressSanitizer')
+  asan = ['-fsanitize=address']
+endif
+test('test_msaa_size',
+     executable('test_msaa_size',
+                files('test_msaa_size.c', r300_dir / 'r300_state.c',
+                      r300_dir / 'r300_pvs.c', r300_dir / 'r300_us.c',
+                      r300_dir / 'r300_draw.c'),
+                c_args: r300_cargs + asan, link_args: asan,
+                dependencies: libm, build_by_default: false),
+     timeout: 120, suite: ['unit', 'r300'])
+
 # These cut the function under test out of the device source and compile it.
 host_cc = ' '.join(cc.cmd_array())
 foreach name : ['test_cp_reads', 'test_pm4_ring', 'test_pm4_ring_flow',

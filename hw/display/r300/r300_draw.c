@@ -2057,13 +2057,12 @@ uint32_t r300_msaa_offset(uint32_t x, uint32_t y, uint32_t ns,
                           uint32_t pitch_px, uint32_t bpp, uint32_t sample)
 {
     uint32_t sh = bpp == 2 ? 1 : 2;             /* log2(bytes per sample) */
-    uint32_t pitch = pitch_px * ns;             /* in samples, as the driver keeps it */
     uint32_t base, idx;
 
     if ((ns != 2 && ns != 4) || sample >= ns) {
         return ~0u;
     }
-    base = 32 * ((pitch / ns / 4) * ns * sh * 2 * (y >> 3) +
+    base = 32 * (((pitch_px + 3) / 4) * ns * sh * 2 * (y >> 3) +
                  ((((x >> 2) << 1) | ((y >> 2) & 1)) * ns * sh));
     if (ns == 2) {
         idx = (((y >> 1) & 1) << 4) | (((x >> 1) & 1) << 3) | (sample << 2);
@@ -2073,6 +2072,60 @@ uint32_t r300_msaa_offset(uint32_t x, uint32_t y, uint32_t ns,
     }
     idx |= ((y & 1) << 1) | (x & 1);
     return base + (idx << sh);
+}
+
+uint64_t r300_msaa_size(uint32_t pitch_px, uint32_t rows, uint32_t ns,
+                        uint32_t bpp)
+{
+    if (ns != 2 && ns != 4) {
+        return 0;
+    }
+    return (((uint64_t)pitch_px + 3) & ~3ull) * (((uint64_t)rows + 7) & ~7ull) *
+           ns * bpp;
+}
+
+uint64_t r300_zs_convert(uint8_t *buf, uint64_t avail, uint32_t pitch_px,
+                         uint32_t rows, uint32_t ns, bool rows_ns,
+                         bool to_card)
+{
+    uint64_t size = r300_msaa_size(pitch_px, rows, ns, 4);
+    uint64_t line = (uint64_t)pitch_px * 4;
+    uint8_t *tmp;
+
+    /* offsets are 32 bits */
+    if (!size || size > avail || size > UINT32_MAX) {
+        return 0;
+    }
+    tmp = malloc(size);
+    if (!tmp) {
+        return 0;
+    }
+    /* what no pixel of the surface covers keeps its content */
+    memcpy(tmp, buf, size);
+    if (!to_card && !rows_ns) {
+        /* back to one linear sample: clear where the others were */
+        memset(buf + line * rows, 0, line * rows * (ns - 1));
+    }
+    for (uint32_t y = 0; y < rows; y++) {
+        for (uint32_t x = 0; x < pitch_px; x++) {
+            for (uint32_t k = 0; k < ns; k++) {
+                uint32_t c = r300_msaa_offset(x, y, ns, pitch_px, 4, k);
+                uint64_t l = (rows_ns ? (uint64_t)y * ns + k : y) * line +
+                             (uint64_t)x * 4;
+
+                if (to_card) {
+                    memcpy(tmp + c, buf + l, 4);
+                } else if (rows_ns || !k) {
+                    memcpy(buf + l, tmp + c, 4);
+                }
+            }
+        }
+    }
+    if (to_card) {
+        memcpy(buf, tmp, size);
+    }
+    free(tmp);
+    return size;
 }
 
 uint32_t r300_index_at(const uint32_t *dw, uint32_t ndw, bool i32, uint32_t i)

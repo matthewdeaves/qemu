@@ -2855,7 +2855,8 @@ static void r300_aa_resolve(PPCMacGPUState *s, const R300DrawPacket *pkt)
         r300_warn_once("AA resolve buffer outside VRAM", NULL);
         return;
     }
-    if ((uint64_t)pkt->rt_gpu_addr + srow * iy1 > s->vram_size) {
+    if (pkt->rt_gpu_addr + r300_resolve_src_end(srow, ix1, iy1) >
+        s->vram_size) {
         r300_warn_once("multisampled colour buffer outside VRAM", NULL);
         return;
     }
@@ -12602,62 +12603,27 @@ static const MemoryRegionOps r300_watch_ops = {
  */
 static void r300_zconv(PPCMacGPUState *s, bool to_card)
 {
-    uint8_t *vram = (uint8_t *)memory_region_get_ram_ptr(&s->vram) +
-                    s->r3_zconv_off;
-    uint32_t pitch = s->r3_zconv_pitch, rows = s->r3_zconv_rows;
-    uint32_t ns = s->r3_zconv_ns;
-    uint64_t lin = (uint64_t)pitch * 4 * rows, card = lin * ns;
-    uint8_t *tmp;
+    uint8_t *vram = memory_region_get_ram_ptr(&s->vram);
+    uint32_t off = s->r3_zconv_off;
+    uint64_t size;
 
-    if (!rows || s->r3_zconv_off + card > s->vram_size) {
+    if (off >= s->vram_size) {
         return;
     }
     r200_flush_at(s, R200_WHY_TAG(R200_WHY_DISPLAY));
-    tmp = g_malloc(card);
-    if (s->r3_zconv_rows_ns) {
-        for (uint32_t y = 0; y < rows; y++) {
-            for (uint32_t k = 0; k < ns; k++) {
-                uint8_t *row = (to_card ? vram : tmp) +
-                               ((uint64_t)y * ns + k) * pitch * 4;
-                for (uint32_t x = 0; x < pitch; x++) {
-                    uint8_t *c = (to_card ? tmp : vram) +
-                                 r300_msaa_offset(x, y, ns, pitch, 4, k);
-                    if (to_card) {
-                        memcpy(c, row + x * 4, 4);
-                    } else {
-                        memcpy(row + x * 4, c, 4);
-                    }
-                }
-            }
-        }
-        memcpy(vram, tmp, card);
-    } else if (to_card) {
-        for (uint32_t y = 0; y < rows; y++) {
-            for (uint32_t x = 0; x < pitch; x++) {
-                for (uint32_t k = 0; k < ns; k++) {
-                    memcpy(tmp + r300_msaa_offset(x, y, ns, pitch, 4, k),
-                           vram + ((uint64_t)y * pitch + x) * 4, 4);
-                }
-            }
-        }
-        memcpy(vram, tmp, card);
-    } else {
-        memcpy(tmp, vram, card);
-        memset(vram + lin, 0, card - lin);
-        for (uint32_t y = 0; y < rows; y++) {
-            for (uint32_t x = 0; x < pitch; x++) {
-                memcpy(vram + ((uint64_t)y * pitch + x) * 4,
-                       tmp + r300_msaa_offset(x, y, ns, pitch, 4, 0), 4);
-            }
-        }
+    size = r300_zs_convert(vram + off, s->vram_size - off, s->r3_zconv_pitch,
+                           s->r3_zconv_rows, s->r3_zconv_ns,
+                           s->r3_zconv_rows_ns, to_card);
+    if (!size) {
+        return;
     }
-    g_free(tmp);
-    memory_region_set_dirty(&s->vram, s->r3_zconv_off, card);
+    memory_region_set_dirty(&s->vram, off, size);
     static int logged;
     if (logged++ < 6) {
         gpu_dlog("ppc-mac-gpu r300: depth at 0x%x (%ux%u, %u samples) %s the "
-                 "card's layout for a CPU readback\n", s->r3_zconv_off, pitch,
-                 rows, ns, to_card ? "to" : "back from");
+                 "card's layout for a CPU readback\n", off, s->r3_zconv_pitch,
+                 s->r3_zconv_rows, s->r3_zconv_ns,
+                 to_card ? "to" : "back from");
     }
 }
 
@@ -12688,13 +12654,18 @@ static void r300_surface_changed(PPCMacGPUState *s)
         ns = ((hi - lo + 1) + pitch * 2 * s->r3_zb_height) /
              (pitch * 4 * s->r3_zb_height);
     }
-    if (ns != 2 && ns != 4) {
+    uint32_t rows = MIN(s->r3_zb_height,
+                        (hi - lo + 1) / (pitch * 4ull * MAX(ns, 1u)));
+    uint64_t size = r300_msaa_size(pitch, rows, ns, 4);
+
+    /* no layout for this sample count, or the whole bands leave VRAM */
+    if (!size || lo >= s->vram_size || size > s->vram_size - lo) {
         return;
     }
     s->r3_zconv_off = lo;
     s->r3_zconv_pitch = pitch;
     s->r3_zconv_ns = ns;
-    s->r3_zconv_rows = MIN(s->r3_zb_height, (hi - lo + 1) / (pitch * 4 * ns));
+    s->r3_zconv_rows = rows;
     r300_zconv(s, true);
     s->r3_zconv = true;
 }
