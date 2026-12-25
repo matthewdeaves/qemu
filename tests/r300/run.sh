@@ -27,6 +27,9 @@ for t in test_pvs test_us test_draw test_features test_upload test_clear \
          test_panther_resolve; do
     cc -O1 -Wall -Wno-unused-function -o "$B/$t" $t.c $SRC -lm
 done
+# buffers of exactly the size asked for, under AddressSanitizer
+cc -O1 -g -Wall -Wno-unused-function -fsanitize=address \
+    -o "$B/test_msaa_size" test_msaa_size.c $SRC -lm
 clang -fobjc-arc -framework Metal -framework Foundation mslcheck.m -o "$B/mslcheck"
 clang -O1 -fobjc-arc -framework Metal -framework Foundation test_zs.m $SRC -o "$B/test_zs"
 clang -O1 -fobjc-arc -framework Metal -framework Foundation test_fmt.m $SRC -o "$B/test_fmt"
@@ -43,6 +46,7 @@ R300_CPU_VS=1 "$B/test_vs_build"
 "$B/test_state_ports"
 "$B/test_panther_resolve"
 "$B/test_clear"
+"$B/test_msaa_size"
 "$B/test_lightlog"
 "$B/test_lightlog" "$B/lightlog.txt"
 "$B/test_us" > "$B/qe.metal"
