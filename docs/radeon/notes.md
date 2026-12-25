@@ -83,3 +83,16 @@ The Uni-North AGP GART base is found through two file-wide variables in
 `hw/pci-host/uninorth.c`, so it holds for one Uni-North machine per process.
 `mac99` is the only user and there is one of it; a handle passed to the card
 would change both devices and has not been needed.
+
+## What three speed changes are worth
+
+Measured 2026-12-25 on an x86-64 Linux host, in CPU time, with and without
+each change and nothing else different.  Host figures, not guest frame rates.
+
+| Change | How | Without | With |
+| --- | --- | --- | --- |
+| `lmw`/`stmw` expanded inline | `qemu-ppc` running 50 million `stmw`+`lmw` pairs of 18 registers; 9 runs each, median | 3.15 s | 0.69 s |
+| A repeated vertex index transformed once | `r300_draw_build` on an indexed mesh, 6144 indices on 1089 vertices, the vertex program on the CPU; best of 9, 3 runs | 11.3 ms | 7.2 ms |
+| Only the readable vertex constants copied | the same, 4 vertices and 8 constants; best of 9, 3 runs | 4.40 us | 4.26 us |
+
+The second does nothing for a draw whose vertex program runs on the GPU.
