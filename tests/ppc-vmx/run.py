@@ -106,8 +106,9 @@ def wait_for(mon, done, magic, beat, silence=60):
         if now != last:
             last, since = now, time.monotonic()
         elif time.monotonic() - since > silence:
+            where = mon.cmd('info registers') + mon.cmd('x /8i $pc')
             sys.exit(f'test did not finish: no progress in {silence} s '
-                     f'(count {now})')
+                     f'(count {now})\n{where}')
         time.sleep(0.25)
 
 

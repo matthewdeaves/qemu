@@ -19,9 +19,9 @@ clang $FRAMEWORKS mslcheck.m -o "$T/mslcheck"
 for t in test_zs test_fmt test_raster test_gpuvs; do
     clang -O1 $FRAMEWORKS $t.m $SRC -o "$T/$t"
 done
-# shellcheck disable=SC2086
-clang -O1 $FRAMEWORKS test_archive.m "$R/r300_metal_cache.m" \
-    -o "$T/test_archive"
+# The cache counts its own references, as QEMU builds it: no ARC here.
+clang -O1 -framework Metal -framework Foundation \
+    test_archive.m "$R/r300_metal_cache.m" -o "$T/test_archive"
 "$T/test_us" > "$T/qe.metal"
 "$T/mslcheck" "$T/qe.metal"
 "$T/test_zs"
