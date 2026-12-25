@@ -105,6 +105,15 @@ static bool gpu_diag_on(void)
     return on;
 }
 
+/*
+ * Bring-up output: nothing unless PPCGPU_DIAG is set.  A healthy session
+ * writes only a few lines; failures are logged without the switch.
+ */
+#define gpu_diag_printf(...) \
+    do { if (gpu_diag_on()) { fprintf(stderr, __VA_ARGS__); } } while (0)
+#define gpu_dlog(...) \
+    do { if (gpu_diag_on()) { qemu_log(__VA_ARGS__); } } while (0)
+
 /* ========================================================================
  * Framebuffer write watch — Phase A drag body audit
  * Logs every non-SRT write to the visible framebuffer.
@@ -513,7 +522,7 @@ static void r200_flush_at(PPCMacGPUState *s, uint32_t why)
         }
         if (did) {
             r200_flush_why[MIN(why, (uint32_t)ARRAY_SIZE(r200_flush_why) - 1)]++;
-            if (++r200_flush_total % 1000 == 0) {
+            if (++r200_flush_total % 1000 == 0 && TRACE_ON("PPCGPU_RATE")) {
                 GString *g = g_string_new("ppc-mac-gpu r200: flush causes:");
                 for (int k = 0; k < 5; k++) {
                     uint32_t best = 0;
@@ -1372,7 +1381,7 @@ static bool ppc_mac_gpu_update_display_mode(PPCMacGPUState *s)
      * run past its end.  Keep the display consistent instead.
      */
     if (m->stride < m->width * ((m->bpp + 7) / 8)) {
-        fprintf(stderr, "[STRIDE_CHANGE] stride %u too small for %ux%u@%u, "
+        gpu_diag_printf("[STRIDE_CHANGE] stride %u too small for %ux%u@%u, "
                 "using %u\n", m->stride, m->width, m->height, m->bpp,
                 m->width * ((m->bpp + 7) / 8));
         m->stride = m->width * ((m->bpp + 7) / 8);
@@ -1486,7 +1495,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
     if (s->disp.width == 0 || s->disp.height == 0) {
         static int zero_count = 0;
         if (zero_count < 3) {
-            fprintf(stderr, "GPU DIAG: display_update called but w=%u h=%u, skipping\n",
+            gpu_diag_printf("GPU DIAG: display_update called but w=%u h=%u, skipping\n",
                     s->disp.width, s->disp.height);
             zero_count++;
         }
@@ -1591,7 +1600,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
     if (bpp_bytes != 4) {
         static int non32_count = 0;
         if (non32_count < 3) {
-            fprintf(stderr, "GPU DIAG: non-32bpp path, bpp=%u w=%u h=%u\n",
+            gpu_diag_printf("GPU DIAG: non-32bpp path, bpp=%u w=%u h=%u\n",
                     s->disp.bpp, width, height);
             non32_count++;
         }
@@ -1817,7 +1826,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
 
                 static int diag_log = 0;
                 if (diag_log < 40) {
-                    fprintf(stderr, "[DRAG_BODY_CHECK] gen=%u "
+                    gpu_diag_printf("[DRAG_BODY_CHECK] gen=%u "
                             "old=(%u,%u) new=(%u,%u) "
                             "OLD_body: nz=%u bright=%u zero=%u | "
                             "NEW_body: nz=%u bright=%u zero=%u | "
@@ -2429,7 +2438,7 @@ static void r300_zmask_clear(PPCMacGPUState *s)
     memory_region_set_dirty(&s->vram, off, bytes);
     static int logged;
     if (logged++ < 4) {
-        qemu_log("ppc-mac-gpu r300: 3D_CLEAR_ZMASK: depth at 0x%x, %u rows of "
+        gpu_dlog("ppc-mac-gpu r300: 3D_CLEAR_ZMASK: depth at 0x%x, %u rows of "
                  "%llu bytes <- %08x\n", off, rows, (unsigned long long)bpr,
                  r300_reg(s->r3, 0x4F28));
     }
@@ -2497,7 +2506,7 @@ static void r300_cmask_clear(PPCMacGPUState *s)
     memory_region_set_dirty(&s->vram, off, bpr * rows);
     static int logged;
     if (logged++ < 4) {
-        qemu_log("ppc-mac-gpu r300: 3D_CLEAR_CMASK: colour at 0x%x, %u rows of "
+        gpu_dlog("ppc-mac-gpu r300: 3D_CLEAR_CMASK: colour at 0x%x, %u rows of "
                  "%llu bytes <- %08x\n", off, rows, (unsigned long long)bpr, v);
     }
 }
@@ -2918,7 +2927,7 @@ static void r300_aa_resolve(PPCMacGPUState *s, const R300DrawPacket *pkt)
                             (uint64_t)dpitch * h);
     static int logged;
     if (logged++ < 3) {
-        qemu_log("ppc-mac-gpu r300: AA resolve %06x/%u -> %06x/%u (%d,%d %ux%u), "
+        gpu_dlog("ppc-mac-gpu r300: AA resolve %06x/%u -> %06x/%u (%d,%d %ux%u), "
                  "%u samples%s\n", pkt->rt_gpu_addr, spitch, dst, dpitch, ix0,
                  iy0, w, h, ns, avg && (ctl & 2) ? ", gamma 2.2" : "");
     }
@@ -4569,7 +4578,7 @@ static inline uint32_t mc_vram_read32(PPCMacGPUState *s, uint8_t *vram,
                     ((x == 0 && y == 0) || (x == 63 && y == 0) ||
                      (x == 64 && y == 0) || (x == 0 && y == 15) ||
                      (x == 0 && y == 16) || (x == 100 && y == 20))) {
-                    fprintf(stderr,
+                    gpu_diag_printf(
                         "[TILE_PATH] rt_off=0x%x path=mc_read "
                         "tiling_applied=yes formula=mc_macro "
                         "x=%u y=%u pitch=%u(bytes) "
@@ -4801,7 +4810,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
             src_offset >= 0x100000 && blit_w >= 4 && blit_h >= 4) {
             static int intra_log = 0;
             if (intra_log < 100) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[INTRA_RT_MOVE] off=0x%x pitch=%u "
                     "src=(%u,%u) dst=(%u,%u) %ux%u\n",
                     src_offset, src_pitch / bpp,
@@ -4850,7 +4859,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                     blit_w >= 256 && blit_h >= 256) {
                     static int srt_present_log = 0;
                     if (srt_present_log < 50) {
-                        fprintf(stderr,
+                        gpu_diag_printf(
                             "[PRESENT_BLIT] MMIO_SRT: "
                             "src=0x%x+%u dst=0x%x+%u "
                             "sxy=%u,%u dxy=%u,%u %ux%u "
@@ -4964,7 +4973,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                     uint32_t sb, sp;
                     int sl = mc_find_tiled_surface(s, (uint64_t)src_offset,
                                                     &sb, &sp);
-                    fprintf(stderr,
+                    gpu_diag_printf(
                         "[TILE_PATH] rt_off=0x%x path=present_blit_src_check "
                         "tiling_applied=%s "
                         "src_offset=0x%x src_pitch=%u "
@@ -4999,7 +5008,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                             if (sl_addr + 4 <= s->vram_size) {
                                 raw_pix = *(uint32_t *)(vram + sl_addr);
                             }
-                            fprintf(stderr,
+                            gpu_diag_printf(
                                 "[TILE_PATH] rt_off=0x%x path=present_blit_pixel "
                                 "x=%u y=%u linear_addr=0x%llx "
                                 "mc_read=0x%08x raw_read=0x%08x "
@@ -5100,7 +5109,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
             blit_w >= 256 && blit_h >= 256) {
             static int mmio_pb_log = 0;
             if (mmio_pb_log < 50) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[PRESENT_BLIT] MMIO_NOSRT: "
                     "src=0x%x+%u dst=0x%x+%u "
                     "sxy=%u,%u dxy=%u,%u %ux%u "
@@ -5590,7 +5599,7 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
             dst_pitch > 0 && blit_w >= 256 && blit_h >= 256) {
             static int mmio_present_log = 0;
             if (mmio_present_log < 50) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[PRESENT_BLIT] MMIO_2D: "
                     "src=0x%x+%u dst=0x%x+%u "
                     "sxy=%u,%u dxy=%u,%u %ux%u "
@@ -6198,7 +6207,7 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
         }
         static int agp_logged;
         if (agp_logged++ < 3) {
-            qemu_log("ppc-mac-gpu r200: AGP texture %ux%u fmt %u at 0x%08x\n",
+            gpu_dlog("ppc-mac-gpu r200: AGP texture %ux%u fmt %u at 0x%08x\n",
                      t->width, t->height, t->format, offset);
         }
         /* POWEREMU_YUV_TRACE: the frame's own bytes, from the middle row,
@@ -6535,7 +6544,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
             for (uint32_t i = 0; i < ndw && i < 40; i++) {
                 g_string_append_printf(g, " %08x", d[i]);
             }
-            qemu_log("r200 IMMD_2 fmt0=%08x fmt1=%08x vte=%08x vap=%08x vtx_dw=%u "
+            gpu_dlog("r200 IMMD_2 fmt0=%08x fmt1=%08x vte=%08x vap=%08x vtx_dw=%u "
                      "raw:%s\n", fmt0, fmt1, R3D(0x20B0), R3D(0x2080), vtx_dw, g->str);
             g_string_free(g, TRUE);
         }
@@ -7008,7 +7017,7 @@ static bool ppc_mac_gpu_r200_draw_now(PPCMacGPUState *s, const uint32_t *d,
             }
         }
 
-        if (fmt1 == 0 && v < 4) {
+        if (fmt1 == 0 && v < 4 && gpu_diag_on()) {
             static int dump_draws;
             if (dump_draws < 6) {
                 uint32_t raw[16];
@@ -7597,7 +7606,7 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
         static bool track_vram_clr = false;
         if (dispatch_count == 77) {
             track_vram_clr = true;
-            fprintf(stderr, "[DISPATCH_CHECK] Starting VRAM 0x353000 tracking "
+            gpu_diag_printf("[DISPATCH_CHECK] Starting VRAM 0x353000 tracking "
                     "after dispatch 77\n");
         }
         if (dispatch_count == 77 || dispatch_count == 78) {
@@ -7606,13 +7615,13 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
             if (0x353000 + 4 <= s->vram_size) {
                 v = *(uint32_t *)(vp + 0x353000);
             }
-            fprintf(stderr, "[DISPATCH_CHECK] dispatch=%d PRE-DISPATCH "
+            gpu_diag_printf("[DISPATCH_CHECK] dispatch=%d PRE-DISPATCH "
                     "vram[0x353000]=0x%08x\n", dispatch_count, v);
         }
         if (dispatch_count == 79) track_vram_clr = false;
         dispatch_count++;
         /* Export tracking flag for PM4 processor */
-        s->vram_watch_active = track_vram_clr;
+        s->vram_watch_active = track_vram_clr && gpu_diag_on();
     }
 
     /* Post-probe audit: increment global draw counter */
@@ -7663,7 +7672,7 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
             real_blend_count++;
             if (real_blend_count == 1) {
                 first_real_blend_at = gate_draw_count;
-                qemu_log("[NEXT_GATE] event=first_real_blend "
+                gpu_dlog("[NEXT_GATE] event=first_real_blend "
                          "draw_id=%d blend=0x%08x src=0x%x dst=0x%x "
                          "tex_off=0x%x tex_size=%ux%u tex_en=%d "
                          "color_off=0x%x\n",
@@ -7676,7 +7685,7 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
             real_tex_count++;
             if (real_tex_count == 1) {
                 first_real_tex_at = gate_draw_count;
-                qemu_log("[NEXT_GATE] event=first_real_texture "
+                gpu_dlog("[NEXT_GATE] event=first_real_texture "
                          "draw_id=%d tex_off=0x%x tex_size=%ux%u "
                          "tex_fmt=0x%x blend=0x%08x\n",
                          gate_draw_count, tex_off, tex_w, tex_h,
@@ -7700,7 +7709,7 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
         if (!gate_logged &&
             (gate_draw_count == 200 || gate_draw_count == 500 ||
              gate_draw_count == 1000 || gate_draw_count == 2000)) {
-            qemu_log("[NEXT_GATE] event=draw_milestone "
+            gpu_dlog("[NEXT_GATE] event=draw_milestone "
                      "sequence_id=%d total_draws=%d "
                      "nop_draws=%d real_blend_draws=%d "
                      "real_tex_draws=%d unique_targets=%d "
@@ -7722,7 +7731,7 @@ static void ppc_mac_gpu_dispatch_3d_draw(PPCMacGPUState *s,
             /* At 1000 draws, if still all NOP, emit definitive gate */
             if (gate_draw_count >= 1000 && real_blend_count == 0) {
                 gate_logged = 1;
-                qemu_log("[NEXT_GATE] event=definitive_gate "
+                gpu_dlog("[NEXT_GATE] event=definitive_gate "
                          "sequence_id=%d "
                          "reg_or_addr=PP_TXOFFSET_0/RB3D_BLENDCNTL "
                          "value=never_written_with_real_values "
@@ -8211,7 +8220,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                     for (uint32_t k = 0; k < body_dw && k < 48; k++) {
                         g_string_append_printf(g, " %08x", d[k]);
                     }
-                    qemu_log("r200 DRAW_IMMD(0x29) n=%u fmt0=%08x fmt1=%08x vte=%08x "
+                    gpu_dlog("r200 DRAW_IMMD(0x29) n=%u fmt0=%08x fmt1=%08x vte=%08x "
                              "vap=%08x pp=%08x rt=%08x/%u tex0=%08x raw:%s\n", body_dw,
                              s->regs.regs_3d[R200_3D_IDX(0x2088)],
                              s->regs.regs_3d[R200_3D_IDX(0x208C)],
@@ -8768,7 +8777,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                             }
                             static int present_blit_log = 0;
                             if (present_blit_log < 50) {
-                                fprintf(stderr,
+                                gpu_diag_printf(
                                     "[PRESENT_BLIT] PM4_BBM: "
                                     "src=0x%x+%u dst=0x%x+%u "
                                     "sxy=%u,%u dxy=%u,%u %ux%u "
@@ -8778,7 +8787,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                     src_x, src_y, dst_x, dst_y,
                                     blit_w, blit_h,
                                     s->disp.stride);
-                                fprintf(stderr,
+                                gpu_diag_printf(
                                     "[PRESENT_SOURCE] src_off=0x%x "
                                     "dst_off=0x%x size=(%u,%u) "
                                     "rendered_this_frame=%s "
@@ -9262,7 +9271,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                 {
                     static int aos_dump_count = 0;
                     if (aos_dump_count < 5) {
-                        fprintf(stderr, "[AOS_DUMP] draw vf=0x%08x "
+                        gpu_diag_printf("[AOS_DUMP] draw vf=0x%08x "
                                 "desc0=0x%08x desc1=0x%08x "
                                 "arr0: addr=0x%08x size=%u stride=%u "
                                 "arr1: addr=0x%08x size=%u stride=%u "
@@ -9309,7 +9318,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                         uint32_t a0_stride = (aos_desc0 >> 8) & 0xFF;
                         uint32_t a1_size = (aos_desc0 >> 16) & 0xFF;
                         uint32_t a1_stride = (aos_desc0 >> 24) & 0xFF;
-                        fprintf(stderr, "[AOS_DUMP] draw vf=0x%08x "
+                        gpu_diag_printf("[AOS_DUMP] draw vf=0x%08x "
                                 "desc0=0x%08x desc1=0x%08x "
                                 "arr0: addr=0x%08x size=%u stride=%u "
                                 "arr1: addr=0x%08x size=%u stride=%u "
@@ -9966,12 +9975,10 @@ static void ppc_mac_gpu_run_ib(PPCMacGPUState *s, uint32_t ib_base,
      * too low, most IBs would start with what's actually the tail of
      * whatever precedes them in memory -- usually the previous IB's type-2
      * NOP padding (0x80000000), so this should show mostly NOPs at [0] if
-     * the hypothesis holds, real headers if it doesn't. Logged for every
-     * IB (not just deferred ones), unconditionally, so the pattern across
-     * a normal run's whole IB population is visible, not just the ones
-     * that already went wrong.
+     * the hypothesis holds, real headers if it doesn't. With PPCGPU_DIAG,
+     * logged for every IB (not just deferred ones).
      */
-    {
+    if (gpu_diag_on()) {
         /*
          * The boot-time ring fills with thousands of pure-NOP 8-dword
          * micro-IBs at regularly spaced 0x2000-byte addresses -- harmless
@@ -11335,7 +11342,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
             unhandled_read_count++;
             if (unhandled_read_count <= 100 ||
                 unhandled_read_count % 500 == 0) {
-                qemu_log("[QE_GATE_READ] reg=0x%04x value=0x%08x "
+                gpu_dlog("[QE_GATE_READ] reg=0x%04x value=0x%08x "
                          "context=unhandled_read sequence_id=%d "
                          "note=UNIMPL_%s_returns_zero\n",
                          (uint32_t)addr, 0, unhandled_read_count,
@@ -11384,7 +11391,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
              */
             int tr = g_post_probe_audit.total_reads;
             if (tr <= 200 || tr % 500 == 0) {
-                qemu_log("[POST_PROBE_READ] sequence_id=%d "
+                gpu_dlog("[POST_PROBE_READ] sequence_id=%d "
                          "reg=0x%04x value=0x%08x "
                          "count=%d context=%s "
                          "delta_from_fence=%d "
@@ -11406,7 +11413,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
             if (!g_post_probe_audit.window_logged && dc >= 100) {
                 g_post_probe_audit.window_logged = 1;
                 g_post_probe_audit.window_end_draw = dc;
-                qemu_log("[PROBE_WINDOW] "
+                gpu_dlog("[PROBE_WINDOW] "
                          "first_probe_draw=%d "
                          "window_begin=%d "
                          "window_end=%d "
@@ -11437,7 +11444,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
                     }
                 }
 
-                qemu_log("[POST_PROBE_READ_SUMMARY] "
+                gpu_dlog("[POST_PROBE_READ_SUMMARY] "
                          "total_reads=%d unique_regs=%d "
                          "draw_range=%d-%d\n",
                          g_post_probe_audit.total_reads,
@@ -11474,7 +11481,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
                         suspicion = "3d_reg_readback_during_probe";
                     }
 
-                    qemu_log("[POST_PROBE_REG_RANK] rank=%d reg=0x%04x "
+                    gpu_dlog("[POST_PROBE_REG_RANK] rank=%d reg=0x%04x "
                              "name=%s count=%u "
                              "last_value=0x%08x first_draw=%u last_draw=%u "
                              "context=%s suspicious=%d suspicion=%s\n",
@@ -11487,7 +11494,7 @@ static uint64_t ppc_mac_gpu_mmio_read(void *opaque, hwaddr addr,
                 }
 
                 /* Identify gate candidates */
-                qemu_log("[QE_GATE_CANDIDATE] "
+                gpu_dlog("[QE_GATE_CANDIDATE] "
                          "note=see_POST_PROBE_REG_RANK_above "
                          "look_for=static_zero_or_3d_readback_regs\n");
             }
@@ -12777,7 +12784,7 @@ static void r300_zconv(PPCMacGPUState *s, bool to_card)
     memory_region_set_dirty(&s->vram, s->r3_zconv_off, card);
     static int logged;
     if (logged++ < 6) {
-        qemu_log("ppc-mac-gpu r300: depth at 0x%x (%ux%u, %u samples) %s the "
+        gpu_dlog("ppc-mac-gpu r300: depth at 0x%x (%ux%u, %u samples) %s the "
                  "card's layout for a CPU readback\n", s->r3_zconv_off, pitch,
                  rows, ns, to_card ? "to" : "back from");
     }
@@ -13375,7 +13382,7 @@ static void ppc_mac_gpu_realize(PCIDevice *dev, Error **errp)
         for (i = 0; i < 127; i++) sum += e[i];
         e[127] = (uint8_t)(256 - sum);
 
-        qemu_log("ppc-mac-gpu: EDID blob initialized (checksum 0x%02x)\n",
+        gpu_dlog("ppc-mac-gpu: EDID blob initialized (checksum 0x%02x)\n",
                  e[127]);
     }
 
