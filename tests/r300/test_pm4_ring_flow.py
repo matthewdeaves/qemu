@@ -296,6 +296,7 @@ dispatch = r'''
  * check runs tens of thousands of packets, so a bounded log is enough. */
 static uint32_t executed_n;
 static uint32_t executed_last_hdr;
+static uint32_t executed_draws, executed_body;   /* 3D_DRAW_IMMD_2 only */
 
 static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                           uint32_t *pm4_data,
@@ -303,9 +304,16 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                           uint32_t hdr, uint32_t type,
                                           uint32_t i)
 {
-    (void)s; (void)pm4_data; (void)size_dw; (void)type;
+    (void)s; (void)type;
     executed_n++;
     executed_last_hdr = hdr;
+    if (hdr == 0xc0303500u) {
+        assert(i + 49 <= size_dw);
+        executed_draws++;
+        for (uint32_t k = 0; k < 49; k++) {
+            executed_body = executed_body * 31 + pm4_data[i + k];
+        }
+    }
     return i + ppc_mac_gpu_pm4_packet_dw(hdr) - 1;
 }
 '''
@@ -503,8 +511,55 @@ static void check_halt_then_resume_drains_backlog(void)
     puts("backlog queued while halted drains on resume: PASS");
 }
 
+/*
+ * The 50-dword draw a real guest was seen to submit (c0303500), cut at each
+ * of its 49 inner places: by the ring's own wrap, and by two WPTR writes.
+ * Both at once too.  It must run once, with its own 49 body dwords.
+ */
+static void check_split_draw_runs_once(void)
+{
+    uint32_t ring_size_dw = 1024, want = 0;
+
+    for (uint32_t k = 0; k < 49; k++) {
+        want = want * 31 + (0x3f800000u + k);
+    }
+    for (int wrap = 0; wrap < 2; wrap++) {
+        for (uint32_t cut = 1; cut < 50; cut++) {
+            set_ring(ring_size_dw);
+            PPCMacGPUState s = {0};
+            s.regs.cp_rb_cntl = bufsz_for(ring_size_dw);
+            uint32_t at = wrap ? ring_size_dw - cut : 100;
+            ring_mem[at] = 0xc0303500u;
+            for (uint32_t k = 0; k < 49; k++) {
+                ring_mem[(at + 1 + k) % ring_size_dw] = 0x3f800000u + k;
+            }
+            /* all at once: only the wrap cuts it */
+            executed_draws = executed_body = 0;
+            s.regs.cp_rb_rptr = at;
+            ppc_mac_gpu_process_ring_buffer(&s, at,
+                                            (at + 50) % ring_size_dw);
+            assert(executed_draws == 1 && executed_body == want);
+            assert(s.regs.cp_rb_rptr == (at + 50) % ring_size_dw);
+
+            /* two writes of the write pointer */
+            executed_draws = executed_body = 0;
+            s.regs.cp_rb_rptr = at;
+            ppc_mac_gpu_process_ring_buffer(&s, at,
+                                            (at + cut) % ring_size_dw);
+            assert(executed_draws == 0 && s.regs.cp_rb_rptr == at);
+            ppc_mac_gpu_process_ring_buffer(&s, s.regs.cp_rb_rptr,
+                                            (at + 50) % ring_size_dw);
+            assert(executed_draws == 1 && executed_body == want);
+            assert(s.regs.cp_rb_rptr == (at + 50) % ring_size_dw);
+            assert(s.ring_stage_len == 0);
+        }
+    }
+    puts("50-dword draw cut at every place, by wrap and by WPTR: PASS");
+}
+
 int main(void)
 {
+    check_split_draw_runs_once();
     check_oversized_batch_drains();
     check_oversized_packet_stages_and_completes();
     check_chunk_boundary_defer_continues_same_call();

@@ -138,6 +138,25 @@ int main(void)
     assert(reg[1] == 0x1720 && value[1] == 0x00020000);
     assert(s.regs.stall_ib_done == 1 && s.regs.stall_ib_lost == 0);
     assert(s.regs.stall_ib_dwords == 160);
+    /*
+     * The 50-dword draw at the end of a buffer, cut at each place: today
+     * the buffer is counted lost, the draw does not run, and nothing is
+     * carried into the next buffer.
+     */
+    for (unsigned cut = 1; cut < 50; cut++) {
+        s = (PPCMacGPUState){0}; writes = 0;
+        for (unsigned i = 0; i < 8; i++) small[i] = 0x80000000;
+        for (unsigned i = 0; i < 752; i++) memory[i] = 0x80000000;
+        memory[152] = 0xc0303500;
+        expected_size = 152 + cut;
+        ppc_mac_gpu_execute_ib(&s, 0x10034b20, expected_size);
+        assert(s.regs.stall_ib_lost == 1 && s.regs.stall_ib_dwords == 152);
+        small[0] = 0x00000601; small[1] = 0xabcdef01;
+        expected_size = 8;
+        ppc_mac_gpu_execute_ib(&s, 0x10000020, expected_size);
+        assert(s.regs.stall_ib_done == 1 && s.regs.stall_ib_dwords == 160);
+        assert(writes == 1 && value[0] == 0xabcdef01);
+    }
     puts("IB boundary and accounting: PASS");
 }
 '''
