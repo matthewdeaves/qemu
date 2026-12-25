@@ -23,7 +23,8 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_writeback', 'test_state_ports',
                 'test_panther_resolve', 'test_limits', 'test_cache',
                 'test_pm4_framing', 'test_us_alu', 'test_pvs_ref',
-                'test_cache_trim']
+                'test_cache_trim',
+                'test_2d_packet_headers']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
                    c_args: r300_cargs,
                    dependencies: libm, build_by_default: false)
@@ -44,7 +45,7 @@ endforeach
 # These cut the function under test out of the device source and compile it.
 host_cc = ' '.join(cc.cmd_array())
 foreach name : ['test_cp_reads', 'test_pm4_ring', 'test_pm4_ring_flow',
-                'test_pm4_ib', 'test_2d_packet_headers', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
+                'test_pm4_ib', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
                 'test_texview_bounds', 'test_debug_switches']
   test(name, python, args: files(name + '.py'), env: {'CC': host_cc},
        suite: ['unit', 'r300'])

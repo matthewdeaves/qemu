@@ -211,13 +211,9 @@ struct R200Vertex;
  * SRC_/DST_PITCH_OFFSET register" — treating it that way corrupts the first
  * frame of every window drag.
  */
-#define R200_GMC_SRC_PITCH_OFFSET_CNTL (1 << 0)
-#define R200_GMC_DST_PITCH_OFFSET_CNTL (1 << 1)
 /* Packet clip fields present (ATI radeon_reg.h): bit 2 = one SRC_SC_BOTTOM_RIGHT
  * dword, bit 3 = DST_SC_TOP_LEFT + DST_SC_BOTTOM_RIGHT dwords.  Bit 28 is
  * CLR_CMP_CNTL_DIS, which Apple's driver always sets. */
-#define R200_GMC_SRC_CLIPPING          (1 << 2)
-#define R200_GMC_DST_CLIPPING          (1 << 3)
 #define R200_GMC_CLR_CMP_CNTL_DIS      (1 << 28)
 
 #define R200_DP_BRUSH_FRGD_CLR        0x147C
