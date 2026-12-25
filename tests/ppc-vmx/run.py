@@ -27,6 +27,7 @@ DIFF_OPS = ['vaddfp', 'vsubfp', 'vmaxfp', 'vminfp', 'vmaddfp', 'vnmsubfp',
 HASHES = 0x11000
 RESULTS = 0x10000
 BEAT = RESULTS + 0x7fc
+FAULT = 0x3000              # see start.S
 OPS = """vperm vperm(d=a) vperm(d=c) vperm(a=b) vsldoi vsldoi(d=b)
 vmrghb vmrghh vmrghw vmrglb vmrglh vmrglw
 vpkuhum vpkuwum vpkuhus vpkuwus vpkshus vpkswus vpkshss vpkswss
@@ -99,19 +100,23 @@ class Monitor:
 
 def wait_for(mon, done, magic, beat, silence=60):
     """Wait for the image to finish.  A slow host may take as long as it
-    likes, as long as the image's count of work keeps going up."""
+    likes, as long as the image's count of work keeps going up.  An exception
+    ends it at once: start.S records the first one."""
     last, since = None, time.monotonic()
     while mon.words(done, 1) != [magic]:
         now = mon.words(beat, 1)
+        rec = mon.words(FAULT, 5)
+        if rec[0] == 0x46415554:
+            _, vector, srr0, srr1, lr = rec
+            code = ' '.join(f'{w:08x}' for w in mon.words(srr0 - 8, 4))
+            sys.exit(f'test faulted: vector {vector:#x} SRR0 {srr0:08x} '
+                     f'SRR1 {srr1:08x} LR {lr:08x}, count {now}\n'
+                     f'code at SRR0-8: {code}')
         if now != last:
             last, since = now, time.monotonic()
         elif time.monotonic() - since > silence:
-            where = mon.cmd('info registers')
-            for pc in re.findall(r'SRR0 ([0-9a-f]{8})', where):
-                where += f'code at SRR0 {pc}: ' + ' '.join(
-                    f'{w:08x}' for w in mon.words(int(pc, 16) - 8, 4))
             sys.exit(f'test did not finish: no progress in {silence} s '
-                     f'(count {now})\n{where}')
+                     f'(count {now})\n{mon.cmd("info registers")}')
         time.sleep(0.25)
 
 
@@ -125,6 +130,7 @@ def run_image(img, out, host=None):
         env['PPC_VMX_HOST'] = host
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '64',
                           '-bios', img, '-display', 'none', '-serial', 'none',
+                          '-audio', 'none',
                           '-monitor', f'unix:{sock},server=on,wait=off'],
                          stdout=subprocess.DEVNULL, env=env)
     try:
