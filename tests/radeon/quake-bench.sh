@@ -27,7 +27,9 @@ NICE=${NICE:-0}                # a measurement: not at low priority
 boot_setup
 : > "$out/serial.log"
 : > "$out/results.txt"
+# A verbose boot: Tiger on this machine often panics early in a quiet one.
 boot_start -display "$display" -serial "file:$out/serial.log" \
+    -prom-env "boot-args=${BOOT_ARGS--v}" \
     -drive "file=$bench,format=raw,if=none,id=bench,snapshot=on" \
     -device ide-hd,bus=ide.0,unit=1,drive=bench
 
