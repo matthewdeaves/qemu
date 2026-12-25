@@ -60,10 +60,10 @@ say "copied"
 # stop PID: ask first, so that SDL gives the screen back
 stop() {
     kill $1 2>/dev/null
-    n=0
+    waited=0
     while kill -0 $1 2>/dev/null; do
-        n=$((n + 1))
-        [ $n -gt 10 ] && kill -9 $1 2>/dev/null
+        waited=$((waited + 1))
+        [ $waited -gt 10 ] && kill -9 $1 2>/dev/null
         sleep 1
     done
 }
