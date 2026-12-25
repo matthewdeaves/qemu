@@ -3511,6 +3511,8 @@ static bool ppc_mac_gpu_r300_packet3(PPCMacGPUState *s, uint32_t opcode,
 static void ppc_mac_gpu_execute_ib(PPCMacGPUState *s,
                                     uint32_t ib_base,
                                     uint32_t ib_size_dw);
+static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
+                                    uint32_t size_dw, uint32_t at);
 static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s);
 static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s);
 static void ppc_mac_gpu_mmio_write(void *opaque, hwaddr addr,
@@ -8160,6 +8162,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
 
             /* packet_dw's break above already guarantees this packet is
              * fully present: pkt_count == packet_dw - 1 dwords always fit. */
+            ppc_mac_gpu_pm4_runaway(s, pm4_data, size_dw, i - 1);
             ppc_mac_gpu_pm4_process_type0(s, reg_base, one_reg_wr, pkt_count,
                                            &pm4_data[i]);
 
@@ -9422,6 +9425,44 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
         }
 
     return i;
+}
+
+/*
+ * A type-0 run that starts low and goes on past 1024 registers would write
+ * the memory controller's and the ring's registers on its way.  No driver
+ * does that: it is a stream read from the middle of a packet, where data is
+ * taken for a header.  The chip has no protection against it that is known
+ * from public drivers, so the writes are done as written; say so once, with
+ * the buffer and the headers that led there.
+ */
+static void ppc_mac_gpu_pm4_runaway(PPCMacGPUState *s, const uint32_t *data,
+                                    uint32_t size_dw, uint32_t at)
+{
+    static bool said;
+    uint32_t hdr = data[at];
+    uint32_t first = (hdr & 0x7FFF) * 4;
+    uint32_t count = ((hdr >> 16) & 0x3FFF) + 1;
+    uint32_t prev_at[3] = { 0 }, prev[3] = { 0 };
+
+    if (said || (hdr >> 15) & 1 || count <= 1024 ||
+        first >= R200_CP_IB_BASE || first + count * 4 <= R200_MC_FB_LOCATION) {
+        return;
+    }
+    said = true;
+    for (uint32_t i = 0; i < at; i += r300_pm4_packet_dw(data[i])) {
+        prev_at[0] = prev_at[1];
+        prev_at[1] = prev_at[2];
+        prev_at[2] = i;
+    }
+    for (unsigned k = 0; k < 3; k++) {
+        prev[k] = data[prev_at[k]];
+    }
+    qemu_log("ppc-mac-gpu: PM4 runaway register write, not a driver's: "
+             "hdr=%08x regs=%04x..%04x at=%u of %u depth=%d ib=%08x; "
+             "headers before, offset:value %u:%08x %u:%08x %u:%08x\n",
+             hdr, first, first + count * 4 - 4, at, size_dw, s->cp_ib_depth,
+             s->cp_ib_depth ? s->regs.cp_ib_base : 0,
+             prev_at[0], prev[0], prev_at[1], prev[1], prev_at[2], prev[2]);
 }
 
 /* Diagnostic history is bounded per process, like the original IB report.
