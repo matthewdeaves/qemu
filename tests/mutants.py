@@ -13,7 +13,7 @@ bounds check on what the guest sends goes wrong by one: a fifth of the run.
 The programs are built with AddressSanitizer and the array bounds check, so
 that a read one past the end of an array fails the test that makes it.
 
---only mutates only the named files of hw/display/r300.
+--only mutates only the named files (sources of hw/display/r300, or headers).
 Needs clang-19 and Mull 0.40.  Each test program is built with every mutant
 in it and run under mull-runner; a mutant is caught when any program fails,
 and the programs after that one do not run it again.
@@ -49,7 +49,8 @@ TESTS_OF = {
     'test_pm4_framing': [],
 }
 # Tests of plain C that lives in headers, one source file each
-HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c']
+HEADER_TESTS = ['tests/audio/test_screamer_ring.c', 'tests/ppc-bat/bat_test.c',
+                'tests/r300/test_2d_packet_headers.c']
 MUTATE = """mutators: [%s]
 excludePaths: [tests/, /usr/]
 """
@@ -111,7 +112,7 @@ def main():
         cc + ['-I', os.path.join(ROOT, 'target/ppc'),
               os.path.join(ROOT, 'tests/ppc-fp/fastfp_test.c'),
               '-lm', '-o', programs[-1]])
-    if only:
+    if only and not any(name.endswith('.h') for name in only):
         programs = [p for p in programs
                     if os.path.basename(p) in TESTS]
     # A cache kept from an earlier run of the same sources saves running
