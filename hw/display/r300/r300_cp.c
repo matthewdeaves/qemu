@@ -76,7 +76,7 @@ static bool ring_run(R300CP *cp, const R300CPOps *ops, uint32_t rb_cntl,
 {
     /* RB_BUFSZ is the log2 of the ring's size in quadwords */
     uint32_t bufsz = rb_cntl & 0x3F;
-    uint32_t size, mask, count, staged, total, done;
+    uint32_t size, mask, count, staged, total, room, done = 0;
     uint32_t *data;
 
     if (bufsz == 0 || bufsz > 25) {
@@ -89,27 +89,53 @@ static bool ring_run(R300CP *cp, const R300CPOps *ops, uint32_t rb_cntl,
         return false;
     }
 
-    /* a staged packet goes in front of the new dwords */
+    /*
+     * A staged packet goes in front of the new dwords.  They are read and
+     * walked a batch at a time: a ring can be 256 MB.
+     */
     staged = cp->ring_stage_len;
     total = staged + count;
-    data = dwords(total);
+    room = R300_CP_RING_BATCH + R300_CP_PACKET_DW;
+    room = total < room ? total : room;
+    data = dwords(room);
     memcpy(data, cp->ring_stage_dw, (size_t)staged * 4);
-    /* in runs up to the ring's end, where it wraps to its base */
-    for (uint32_t i = 0; i < count; ) {
-        uint32_t at = (rptr + i) & mask;
-        uint32_t run = count - i < size - at ? count - i : size - at;
+    for (uint32_t got = 0, have = staged; ; ) {
+        uint32_t fresh = have;
 
-        if (!ops->read_ring(ops->opaque, at, data + staged + i, run)) {
-            free(data);
-            return false;
+        /* in runs up to the ring's end, where it wraps to its base */
+        while (got < count && have < room) {
+            uint32_t at = (rptr + got) & mask;
+            uint32_t run = count - got < size - at ? count - got : size - at;
+
+            run = run < room - have ? run : room - have;
+            run = run < R300_CP_RING_BATCH ? run : R300_CP_RING_BATCH;
+            if (!ops->read_ring(ops->opaque, at, data + have, run)) {
+                if (!done) {
+                    free(data);
+                    return false;
+                }
+                count = got;            /* what ran stays run */
+                total = staged + count;
+                break;
+            }
+            got += run;
+            have += run;
         }
-        i += run;
-    }
-    if (ops->ring_fetched) {
-        ops->ring_fetched(ops->opaque, data, total);
-    }
+        if (ops->ring_fetched && have > fresh) {
+            /* the first call has the staged dwords in front */
+            fresh = !done && fresh == staged ? 0 : fresh;
+            ops->ring_fetched(ops->opaque, data + fresh, have - fresh);
+        }
 
-    done = walk_parts(ops, data, total);
+        uint32_t ran = walk_parts(ops, data, have);
+
+        done += ran;
+        have -= ran;
+        memmove(data, data + ran, (size_t)have * 4);
+        if (got >= count || have >= room) {
+            break;
+        }
+    }
 
     *out = (R300CPRing){
         .ring_size = size, .count = count, .leftover = total - done,
@@ -126,7 +152,8 @@ static bool ring_run(R300CP *cp, const R300CPOps *ops, uint32_t rb_cntl,
                   (staged || (!out->consumed && count >= size - 1));
     if (out->staged) {
         assert(out->leftover < R300_CP_PACKET_DW);
-        memcpy(cp->ring_stage_dw, data + done, (size_t)out->leftover * 4);
+        /* the dwords that did not run are at the front */
+        memcpy(cp->ring_stage_dw, data, (size_t)out->leftover * 4);
         cp->ring_stage_len = out->leftover;
         out->consumed = count;
     } else {

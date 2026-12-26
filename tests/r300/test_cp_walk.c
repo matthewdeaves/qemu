@@ -73,6 +73,7 @@ static bool read_ring(void *opaque, uint32_t offset, uint32_t *dst,
                       uint32_t n)
 {
     assert(offset + n <= ring_size);        /* never across the wrap */
+    assert(n <= R300_CP_RING_BATCH);        /* nor a ring's worth at once */
     memcpy(dst, ring_mem + offset, (size_t)n * 4);
     return !unreadable;
 }
