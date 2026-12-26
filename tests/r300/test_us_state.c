@@ -584,6 +584,9 @@ static void cache(void)
         wr(US_CODE_ADDR_0 + 12, node(0, 1, 0, 1));
         wr(US_ALU_ALPHA_ADDR_0, (w ? 1u << 27 : 0) | 0x555);
         unsigned before = r300_us_cache_entries();
+        if (before == R300_US_CACHE_MAX) {
+            before = 0;                 /* the next one empties it first */
+        }
         ow = !w;
         const char *a = r300_us_msl_cached(&st, &desc, &id[w], &ow, &err);
         assert(a && ow == w && r300_us_cache_entries() == before + 1);
