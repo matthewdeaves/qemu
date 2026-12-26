@@ -2379,6 +2379,9 @@ static FILE *r300_drawlog(void)
     return f;
 }
 
+/* the longest a draw goes on with an unfolded dirty log: a refresh */
+#define R300_VRAM_FOLD_US 30000
+
 /*
  * The newest write generation over VRAM [addr, addr + len), for the
  * renderer's texture cache: it rehashes a cached texture only when this
@@ -2389,9 +2392,10 @@ static FILE *r300_drawlog(void)
  *
  * Clearing the log resets the TLB, which cost 30% of the vCPU done per
  * texture per draw, so it is only read here: a page written since the
- * last fold answers 0 (unknown: hash it), and r300_vram_fold(), once a
- * display refresh, clears the whole log and records every dirty page with
- * a new generation.
+ * last fold answers 0 (unknown: hash it), and r300_vram_fold() clears the
+ * whole log and records every dirty page with a new generation.  The
+ * display refresh does that; so does a draw when none has for a while
+ * (there may be no display at all).
  */
 static uint32_t r300_vram_write_gen(PPCMacGPUState *s, uint64_t addr, uint64_t len)
 {
@@ -2469,6 +2473,7 @@ static void r300_vram_fold(PPCMacGPUState *s)
     if (!s->vram_page_gen) {
         return;
     }
+    s->vram_fold_us = g_get_monotonic_time();
     DirtyBitmapSnapshot *snap = memory_region_snapshot_and_clear_dirty(
         &s->vram, 0, s->vram_size, DIRTY_MEMORY_VGA);
     for (uint64_t b = 0; b < s->vram_size; b += block) {
@@ -2486,6 +2491,23 @@ static void r300_vram_fold(PPCMacGPUState *s)
         }
     }
     g_free(snap);
+}
+
+/* Tell the renderer how new each VRAM texture of a draw is.  Needs the BQL. */
+static void r300_tex_generations(PPCMacGPUState *s, R300DrawPacket *pkt)
+{
+    if (g_get_monotonic_time() - s->vram_fold_us >= R300_VRAM_FOLD_US) {
+        r300_vram_fold(s);
+    }
+    for (int t = 0; t < R300_NUM_TEX_UNITS; t++) {
+        R300TexDesc *td = &pkt->tex[t];
+
+        if (td->bound && !td->host_data) {
+            td->write_gen = r300_vram_write_gen(s, td->gpu_addr,
+                                                td->size_bytes);
+            r300_tex_fill_page_gen(s, td);
+        }
+    }
 }
 
 static void r300_drawlog_draw(PPCMacGPUState *s, uint32_t opcode,
@@ -3025,17 +3047,10 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
     if (s->renderer && s->renderer->draw_r300) {
         bool need_bql = !bql_locked();
 
-        for (int t = 0; t < R300_NUM_TEX_UNITS; t++) {
-            R300TexDesc *td = &pkt.tex[t];
-            if (td->bound && !td->host_data) {
-                td->write_gen = r300_vram_write_gen(s, td->gpu_addr, td->size_bytes);
-                r300_tex_fill_page_gen(s, td);
-            }
-        }
-
         if (need_bql) {
             bql_lock();
         }
+        r300_tex_generations(s, &pkt);
         static int sync_each = -1;
         if (sync_each < 0) {
             sync_each = PPCMAC_SW(R300_SYNC) != NULL;   /* debug: no batching */

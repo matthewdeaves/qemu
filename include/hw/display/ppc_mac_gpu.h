@@ -722,6 +722,7 @@ struct PPCMacGPUState {
      * the dirty log (r300_vram_write_gen); vram_gen is the newest. */
     uint32_t *vram_page_gen;
     uint32_t vram_gen;
+    int64_t vram_fold_us;       /* when the dirty log was last folded */
 
     /* Device state */
     uint8_t mode;               /* VGA or extended mode */

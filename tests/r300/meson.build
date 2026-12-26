@@ -63,7 +63,8 @@ test('test_msaa_size',
 # These cut the function under test out of the device source and compile it.
 host_cc = ' '.join(cc.cmd_array())
 foreach name : ['test_cp_reads', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
-                'test_texview_bounds', 'test_debug_switches']
+                'test_texview_bounds', 'test_debug_switches',
+                'test_vram_fold']
   test(name, python, args: files(name + '.py'), env: {'CC': host_cc},
        suite: ['unit', 'r300'])
 endforeach
