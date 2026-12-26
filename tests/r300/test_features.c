@@ -3,8 +3,11 @@
  * culling, and DRAW_INDX_2 with indices from memory (INDX_BUFFER).
  * Built on the first Quartz Extreme draw's state (qe_draw1_full.txt).
  */
+#undef NDEBUG
+#include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../hw/display/r300/r300_draw.h"
 
@@ -363,9 +366,54 @@ static void vertex_unwritten_slots(void)
     r300_draw_free(&p);
 }
 
+/* n vertices of zeros, in the captured state's immediate layout. */
+static bool build_zeros(unsigned n, const char **err)
+{
+    R300Arrays none = { 0 };
+    R300DrawPacket p;
+    uint32_t ndw = 1 + 12 * n;
+    uint32_t *d = calloc(ndw, sizeof(*d));
+    bool ok;
+
+    assert(d);
+    d[0] = (n << 16) | (3u << 4) | 4;           /* a triangle list */
+    ok = r300_draw_build(&st, &none, 0x35, d, ndw, rd, NULL, &p, err);
+    if (ok) {
+        r300_draw_free(&p);
+    }
+    free(d);
+    return ok;
+}
+
+/*
+ * Flow control lets a vertex program run for ever, and one draw holds 65535
+ * vertices: a draw ends when its program passes the step limit, and all
+ * its vertices together have a budget too.
+ */
+static void vertex_program_budget(void)
+{
+    const char *err = NULL;
+
+    load_state();
+    CHECK(r300_reg(&st, 0x22D0) == 0x00800C00, "the captured program changed");
+
+    /* FC0: JUMP from instruction 0 to instruction 0. */
+    r300_state_write(&st, 0x22DC, 1);
+    r300_state_write(&st, 0x2230, 0);
+    CHECK(!build_zeros(300, &err), "a program that never ends drew");
+    CHECK(err && strstr(err, "ran away"), "err %s", err ? err : "-");
+
+    /* FC0: LOOP 255 times over 1..8: 2041 steps a vertex, and it ends. */
+    r300_state_write(&st, 0x22DC, 2);
+    r300_state_write(&st, 0x2230, (255u << 8) | (8u << 16) | (1u << 24));
+    CHECK(build_zeros(3000, &err), "a long draw was refused: %s", err);
+    CHECK(!build_zeros(60000, &err), "122 million steps in one draw");
+}
+
 int main(void)
 {
     vertex_unwritten_slots();
+    vertex_program_budget();
 
     R300Arrays none = { 0 };
     R300DrawPacket p;

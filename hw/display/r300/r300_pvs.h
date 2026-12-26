@@ -66,9 +66,19 @@ typedef struct R300PVSPrepared {
 /* Snapshot code and flow control once per draw. Constant storage remains
  * borrowed and must stay live while running. Inputs are resolved per vertex. */
 void r300_pvs_prepare(R300PVSPrepared *prepared, const R300PVSProgram *prog);
+/*
+ * A guest's program may loop for ever, and a draw runs it up to 65535 times
+ * with the machine's lock held: each vertex and each draw have a step limit.
+ * A program without flow control takes at most 256 steps a vertex, so it
+ * cannot reach either one.
+ */
+#define R300_PVS_VERTEX_STEPS   65536
+#define R300_PVS_DRAW_STEPS     (1u << 26)
+/* total_steps, if not NULL, has the steps of this run added to it. */
 uint32_t r300_pvs_run_prepared(const R300PVSPrepared *prepared,
                              const float in[R300_PVS_NUM_INPUTS][4],
-                             float out[R300_PVS_NUM_OUTPUTS][4]);
+                             float out[R300_PVS_NUM_OUTPUTS][4],
+                             uint32_t *total_steps);
 
 /*
  * Run the program for one vertex.  in[] is the input vertex memory (IVM),

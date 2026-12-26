@@ -147,7 +147,8 @@ int main(void)
         fallback("polygon mode", 0x4288, 1, 13);
         fallback("flat colours", 0x4278, 0, 13);
         fallback("two-sided colours", 0x2090, r300_reg(&base, 0x2090) | 8, 13);
-        fallback("flow control", 0x22DC, 1, 13);
+        /* a LOOP of no turns: flow control, and a program that ends */
+        fallback("flow control", 0x22DC, 2, 13);
         fallback("AA resolve", 0x4E88, 1, 13);
     }
     r300_draw_free(&cpu);

@@ -25,14 +25,14 @@ foreach name : ['test_pvs', 'test_us', 'test_draw', 'test_features',
                 'test_panther_resolve', 'test_limits', 'test_cache',
                 'test_pm4_framing', 'test_us_alu', 'test_pvs_ref',
                 'test_cache_trim',
-                'test_2d_packet_headers', 'test_cp_walk']
+                'test_2d_packet_headers', 'test_cp_walk', 'test_oom']
   exe = executable(name, files(name + '.c'), link_with: libr300_test,
                    c_args: r300_cargs,
                    dependencies: libm, build_by_default: false)
   # MallocPreScribble: macOS fills new allocations, so a scratch array that
   # is read before it is written shows up.
   env = environment({'MallocPreScribble': '1'})
-  if name == 'test_vs_build'
+  if name == 'test_vs_build' or name == 'test_oom'
     env.unset('PPCMAC_R300_CPU_VS')
     test(name + '-cpu', exe, env: {'MallocPreScribble': '1', 'PPCMAC_R300_CPU_VS': '1'},
          workdir: meson.current_source_dir(), suite: ['unit', 'r300'])

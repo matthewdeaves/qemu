@@ -119,7 +119,7 @@ static void prepared_program(void)
                 out[i][j] = 99.0f;
             }
         }
-        assert(!r300_pvs_run_prepared(&prepared, in, out));
+        assert(!r300_pvs_run_prepared(&prepared, in, out, NULL));
         assert(!memcmp(out, expected, sizeof(expected)));
         assert(out[31][0] == 99.0f && out[5][0] == 99.0f);
     }

@@ -19,11 +19,24 @@ typedef struct R300Sb {
     size_t cap;
 } R300Sb;
 
+/*
+ * These strings are the translators' own, a few KiB each.  As g_malloc():
+ * no memory for one is the end of the process.
+ */
+static inline char *r300_sb_grow(char *p, size_t n)
+{
+    p = realloc(p, n);
+    if (!p) {
+        abort();
+    }
+    return p;
+}
+
 static inline void r300_sb_init(R300Sb *sb)
 {
     sb->cap = 4096;
     sb->len = 0;
-    sb->buf = malloc(sb->cap);
+    sb->buf = r300_sb_grow(NULL, sb->cap);
     sb->buf[0] = '\0';
 }
 
@@ -50,7 +63,7 @@ r300_sb_vprintf(R300Sb *sb, const char *fmt, va_list ap)
             return;
         }
         sb->cap = (sb->cap + n + 1) * 2;
-        sb->buf = realloc(sb->buf, sb->cap);
+        sb->buf = r300_sb_grow(sb->buf, sb->cap);
     }
 }
 

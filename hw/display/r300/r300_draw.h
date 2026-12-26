@@ -234,7 +234,6 @@ typedef struct R300DrawPacket {
 #define R300_WARN_PRIM          (1u << 4)
 #define R300_WARN_RTFMT         (1u << 5)
 #define R300_WARN_VARYINGS      (1u << 6)
-#define R300_WARN_FLOW          (1u << 7)   /* PVS flow control ran away */
 
 /* Reads guest GPU memory (VRAM or GART) for vertex arrays and indices.
  * Returns false if the range is not mapped. */

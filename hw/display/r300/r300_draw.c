@@ -960,13 +960,21 @@ typedef struct Build {
 
     R300Vertex *tri, *line;
     uint32_t ntri, nline, cap_tri, cap_line;
+    bool oom;                   /* a list could not grow */
 } Build;
 
+/* NULL, with the list as it was, when there is no memory. */
 static R300Vertex *push(R300Vertex **buf, uint32_t *n, uint32_t *cap, uint32_t k)
 {
     if (*n + k > *cap) {
-        *cap = (*n + k) * 2 + 16;
-        *buf = realloc(*buf, sizeof(R300Vertex) * *cap);
+        uint32_t want = (*n + k) * 2 + 16;
+        R300Vertex *p = realloc(*buf, sizeof(R300Vertex) * want);
+
+        if (!p) {
+            return NULL;
+        }
+        *buf = p;
+        *cap = want;
     }
     *n += k;
     return *buf + *n - k;
@@ -1067,6 +1075,10 @@ static void emit_point(Build *b, uint32_t i, const R300Prov *prov, bool back)
     float sc[4] = { s0, s1, s1, s0 };
     float tc[4] = { t1, t1, t0, t0 };
     R300Vertex *o = push(&b->tri, &b->ntri, &b->cap_tri, 6);
+    if (!o) {
+        b->oom = true;
+        return;
+    }
 
     for (int k = 0; k < 6; k++) {
         int c = corner[k];
@@ -1113,6 +1125,10 @@ static void emit_line(Build *b, uint32_t i0, uint32_t i1, const R300Prov *prov,
 
     if (b->line_hw <= 0.75f) {
         R300Vertex *o = push(&b->line, &b->nline, &b->cap_line, 2);
+        if (!o) {
+            b->oom = true;
+            return;
+        }
         emit_vertex(b, i0, prov, back, sp0, &o[0]);
         emit_vertex(b, i1, prov, back, sp1, &o[1]);
         return;
@@ -1137,6 +1153,10 @@ static void emit_line(Build *b, uint32_t i0, uint32_t i1, const R300Prov *prov,
     px_ndc(b, x1 - ox, y1 - oy, q[3].pos);
     static const int tri[6] = { 0, 1, 2, 0, 2, 3 };
     R300Vertex *o = push(&b->tri, &b->ntri, &b->cap_tri, 6);
+    if (!o) {
+        b->oom = true;
+        return;
+    }
     for (int k = 0; k < 6; k++) {
         o[k] = q[tri[k]];
     }
@@ -1183,6 +1203,10 @@ static void emit_tri(Build *b, const uint32_t *ix, const R300Prov *prov)
         }
     } else {
         R300Vertex *o = push(&b->tri, &b->ntri, &b->cap_tri, 3);
+        if (!o) {
+            b->oom = true;
+            return;
+        }
         for (int k = 0; k < 3; k++) {
             emit_vertex(b, ix[k], prov, back, NULL, &o[k]);
         }
@@ -1786,6 +1810,7 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         }
     }
     uint32_t seen_idx[64], seen_slot[64] = { 0 };
+    uint32_t pvs_steps = 0;
     for (uint32_t i = 0, j = 0; i < n && j < nsrc; i++, j++) {
         float in[R300_PVS_NUM_INPUTS][4];
         float (*out)[4] = outs[j];
@@ -1810,11 +1835,16 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         if (bypass) {
             memcpy(out, in, sizeof(outs[j]));
         } else {
-            uint32_t u = r300_pvs_run_prepared(&prepared, (const float (*)[4])in, out);
-            if (u & R300_PVS_UNSUP_FLOW) {
-                pkt->warn |= R300_WARN_FLOW;
+            uint32_t u = r300_pvs_run_prepared(&prepared, (const float (*)[4])in,
+                                               out, &pvs_steps);
+            if ((u & R300_PVS_UNSUP_FLOW) || pvs_steps > R300_PVS_DRAW_STEPS) {
+                *err = "vertex program ran away";
+                free(outs);
+                free(xv);
+                free(order);
+                return false;
             }
-            if (u & ~R300_PVS_UNSUP_FLOW) {
+            if (u) {
                 pkt->warn |= R300_WARN_PVS;
             }
         }
@@ -1951,6 +1981,26 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
             emit_point(&b, list[i], &prov[i], false);
         }
     }
+    if (b.ntri && b.nline && !b.oom) {
+        R300Vertex *both = realloc(b.tri,
+                                   sizeof(R300Vertex) * (b.ntri + b.nline));
+        if (both) {
+            b.tri = both;
+        } else {
+            b.oom = true;
+        }
+    }
+    if (b.oom) {
+        *err = "out of memory";
+        free(b.tri);
+        free(b.line);
+        free(prov);
+        free(list);
+        free(outs);
+        free(xv);
+        free(order);
+        return false;
+    }
     if (!b.ntri && b.nline) {
         pkt->verts = b.line;
         pkt->num_verts = b.nline;
@@ -1958,7 +2008,6 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         free(b.tri);
     } else {
         if (b.nline) {
-            b.tri = realloc(b.tri, sizeof(R300Vertex) * (b.ntri + b.nline));
             memcpy(b.tri + b.ntri, b.line, sizeof(R300Vertex) * b.nline);
         }
         free(b.line);
