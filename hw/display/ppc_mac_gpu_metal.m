@@ -1,25 +1,24 @@
 /*
- * PPC Mac GPU - Metal Rendering Backend
+ * ati-radeon-9700: the Metal renderer
  *
- * Translates ATI Radeon 9200 (R200) 3D commands into Apple Metal draw calls.
- * Primary use case: Quartz Extreme window compositing — textured quads with
- * alpha blending. This is NOT a full OpenGL implementation, just enough R200
- * 3D pipeline emulation to satisfy Tiger's QE compositor.
+ * Draws the card's 3D on a macOS host: R300 state and the fragment and
+ * vertex programs translated to Metal Shading Language (see r300/), and the
+ * R200 paths of the parent device ppc-mac-gpu.  VRAM is one MTLBuffer that
+ * the guest's CPU and the GPU share.  Draws are batched into command
+ * buffers and waited for when the guest's fences or reads need the result.
  *
- * Architecture:
- *   1. Guest writes 3D state via PM4 Type 0 packets (stored in regs_3d[])
- *   2. Guest issues draw commands via PM4 Type 3 (DRAW_VBUF/IMMD/INDX)
- *   3. Device code snapshots 3D state into PPCMacGPU3DState
- *   4. This backend translates state → Metal pipeline, reads textures from
- *      VRAM, renders to an offscreen target, copies result back to VRAM
- *      at rb3d_coloroffset for the existing display scanout to pick up
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Threading: All Metal work is synchronous on the vCPU thread. We call
- * waitUntilCompleted after each command buffer. This is acceptable because
- * QE draws are infrequent (~60fps, 10-30 textured quads per frame).
+ * Copyright (c) 2024 and later, the authors.  Upstream's notice reads
+ * "Copyright (c) 2024" and names no holder.  Authors, by the commits and
+ * the sources they come from:
+ *   Spartan0285 (PowerEmu, the RV280 card)
+ *   linuxkid473 (poweremu-qemu, the R300)
+ *   Steven Troughton-Smith
+ *   Matthew Deaves
  *
- * Copyright (c) 2024
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
+ * See the COPYING file in the top-level directory.
  */
 
 #include "qemu/osdep.h"
@@ -36,8 +35,26 @@
 #include "r300/r300_metal_cache.h"
 #include "ppc_mac_gpu_3d_regs.h"
 #include "ppc_mac_gpu_surface.h"
+#include "ppc_mac_gpu_switches.h"
 
 static bool metal_flush_r200(void *opaque);
+
+/* Bring-up diagnostics: real per-draw work (CRC scans, probes), off by default. */
+static bool r200_diag_on(void)
+{
+    static int on = -1;
+
+    if (on < 0) {
+        on = PPCMAC_SW(DIAG) != NULL;
+    }
+    return on;
+}
+
+/* Their output: nothing without the switch. Failures are logged anyway. */
+#define gpu_diag_printf(...) \
+    do { if (r200_diag_on()) { fprintf(stderr, __VA_ARGS__); } } while (0)
+#define gpu_dlog(...) \
+    do { if (r200_diag_on()) { qemu_log(__VA_ARGS__); } } while (0)
 
 /* ========================================================================
  * Zero-copy unified VRAM — MTLBuffer shared with guest CPU
@@ -132,8 +149,11 @@ void ppc_mac_gpu_metal_free_vram(void *opaque)
 {
     MetalVRAMAlloc *alloc = opaque;
     if (alloc) {
-        alloc->vramBuffer = nil;
-        alloc->device = nil;
+        if (g_metal_vram_alloc == alloc) {
+            g_metal_vram_alloc = NULL;
+        }
+        [alloc->vramBuffer release];
+        [alloc->device release];
         g_free(alloc);
     }
 }
@@ -511,7 +531,7 @@ static id<MTLRenderPipelineState> metal_get_blend_pipeline(
             st->blend_cache[BLEND_CACHE_SIZE - 1].pipeline = pipeline;
         }
 
-        qemu_log("METAL: created blend pipeline src=0x%x(%d) dst=0x%x(%d) "
+        gpu_dlog("METAL: created blend pipeline src=0x%x(%d) dst=0x%x(%d) "
                  "cache_count=%d\n",
                  src_blend, (int)mtl_src, dst_blend, (int)mtl_dst,
                  st->blend_cache_count);
@@ -554,15 +574,18 @@ static bool metal_ensure_render_target(PPCMacGPUMetalState *st,
     if (!st->renderTarget) {
         qemu_log_mask(LOG_UNIMP, "ppc-mac-gpu-metal: failed to create render target %ux%u\n",
                       width, height);
+        [oldRT release];
         return false;
     }
 
     /* Shared output buffer for CPU readback */
+    [st->outputBuffer release];
     uint64_t buf_size = (uint64_t)width * height * 4;
     st->outputBuffer = [st->device newBufferWithLength:buf_size
                                     options:MTLResourceStorageModeShared];
     if (!st->outputBuffer) {
         qemu_log_mask(LOG_UNIMP, "ppc-mac-gpu-metal: failed to create output buffer\n");
+        [oldRT release];
         return false;
     }
 
@@ -594,6 +617,8 @@ static bool metal_ensure_render_target(PPCMacGPUMetalState *st,
         }
     }
 
+    /* a committed copy keeps what it reads alive */
+    [oldRT release];
     st->rt_width = width;
     st->rt_height = height;
     return true;
@@ -609,7 +634,8 @@ static id<MTLTexture> metal_texture_from_vram(PPCMacGPUMetalState *st,
                                                uint32_t pitch,
                                                uint32_t format)
 {
-    if (width == 0 || height == 0 || pitch == 0) {
+    if (width == 0 || height == 0 || pitch == 0 ||
+        width > 16384 || height > 16384) {
         return nil;
     }
 
@@ -668,6 +694,13 @@ static id<MTLTexture> metal_texture_from_vram(PPCMacGPUMetalState *st,
             }
         }
         break;
+    }
+
+    /* a pitch below the row: the last row ends past height * pitch */
+    if (pitch < width * bytes_per_pixel &&
+        offset + (uint64_t)(height - 1) * pitch +
+        (uint64_t)width * bytes_per_pixel > st->vram_size) {
+        return nil;
     }
 
     /* Create texture */
@@ -835,7 +868,7 @@ static void metal_extract_vertices(const PPCMacGPU3DState *state,
         use_fixed_layout = true;
         static int fix_log = 0;
         if (fix_log < 3) {
-            qemu_log("[VTX_FIX] Using fixed XYZW+RGBA+STRQ layout "
+            gpu_dlog("[VTX_FIX] Using fixed XYZW+RGBA+STRQ layout "
                      "(stride=48 calc=%u fmt0=0x%x fmt1=0x%x)\n",
                      calc_stride, fmt0, fmt1);
             fix_log++;
@@ -844,7 +877,7 @@ static void metal_extract_vertices(const PPCMacGPU3DState *state,
         use_fixed_layout_32 = true;
         static int fix32_log = 0;
         if (fix32_log < 3) {
-            qemu_log("[VTX_FIX32] Using fixed XYZW+packed_RGBA+ST layout "
+            gpu_dlog("[VTX_FIX32] Using fixed XYZW+packed_RGBA+ST layout "
                      "(stride=32 calc=%u fmt0=0x%x fmt1=0x%x)\n",
                      calc_stride, fmt0, fmt1);
             fix32_log++;
@@ -857,18 +890,18 @@ static void metal_extract_vertices(const PPCMacGPU3DState *state,
         !use_fixed_layout && num_vertices >= 2) {
         static int raw_dump_count = 0;
         if (raw_dump_count < 10) {
-            fprintf(stderr, "[VTX_RAW] stride=%u calc=%u fmt0=0x%x fmt1=0x%x "
+            gpu_diag_printf("[VTX_RAW] stride=%u calc=%u fmt0=0x%x fmt1=0x%x "
                     "\n", raw_stride_bytes, calc_stride, fmt0, fmt1);
             for (uint32_t vi = 0; vi < 2; vi++) {
                 const float *s = (const float *)((const uint8_t *)raw_data +
                                                   (uint64_t)vi * raw_stride_bytes);
                 uint32_t ndw = raw_stride_bytes / 4;
-                fprintf(stderr, "  v%u:", vi);
+                gpu_diag_printf("  v%u:", vi);
                 for (uint32_t d = 0; d < ndw && d < 12; d++) {
                     uint32_t raw = ((const uint32_t *)s)[d];
-                    fprintf(stderr, " [%u]=0x%08x(%.2f)", d, raw, s[d]);
+                    gpu_diag_printf(" [%u]=0x%08x(%.2f)", d, raw, s[d]);
                 }
-                fprintf(stderr, "\n");
+                gpu_diag_printf("\n");
             }
             raw_dump_count++;
         }
@@ -934,7 +967,8 @@ static void metal_extract_vertices(const PPCMacGPU3DState *state,
                 dst->color[3] = 1.0f;         /* A = opaque (default) */
             } else {
                 /* TEX0 disabled: read packed RGBA from [4] */
-                uint32_t rgba = src[4];
+                uint32_t rgba;
+                memcpy(&rgba, &src[4], sizeof(rgba));  /* bits, not value */
                 dst->color[0] = ((rgba >> 16) & 0xFF) / 255.0f;  /* R */
                 dst->color[1] = ((rgba >>  8) & 0xFF) / 255.0f;  /* G */
                 dst->color[2] = ((rgba >>  0) & 0xFF) / 255.0f;  /* B */
@@ -1037,6 +1071,16 @@ static void *metal_init(uint8_t *vram_ptr, uint64_t vram_size)
         if (!st->device) {
             qemu_log_mask(LOG_UNIMP,
                           "ppc-mac-gpu-metal: no Metal device available\n");
+            g_free(st);
+            return NULL;
+        }
+        /* Apple GPUs only, as ppc_mac_gpu_metal_alloc_vram() explains. */
+        if (![st->device supportsFamily:MTLGPUFamilyApple1]) {
+            qemu_log("ppc-mac-gpu-metal: %s is not an Apple GPU\n",
+                     [[st->device name] UTF8String]);
+            if (device_owned) {
+                [st->device release];
+            }
             g_free(st);
             return NULL;
         }
@@ -1217,16 +1261,28 @@ static void metal_fini(void *opaque)
         st->shadow_rts[i].valid = false;
     }
 
+    /* this file is not built with ARC: nil alone frees nothing */
     @autoreleasepool {
-        st->renderTarget = nil;
-        st->outputBuffer = nil;
-        st->pipelineState = nil;
-        st->pipelineStateNopBlend = nil;
-        st->samplerNearest = nil;
-        st->samplerBilinear = nil;
-        st->whiteDummyTexture = nil;
-        st->commandQueue = nil;
-        st->device = nil;
+        [st->renderTarget release];
+        [st->outputBuffer release];
+        [st->pipelineState release];
+        [st->pipelineStateNopBlend release];
+        for (int i = 0; i < st->blend_cache_count; i++) {
+            [st->blend_cache[i].pipeline release];
+        }
+        [st->samplerNearest release];
+        [st->samplerBilinear release];
+        [st->whiteDummyTexture release];
+        [st->shaderLibrary release];
+        [st->vertexDescriptor release];
+        [st->commandQueue release];
+        /* a borrowed device and VRAM belong to the VRAM allocation */
+        if (!st->vramBuffer) {
+            [st->device release];
+        }
+    }
+    if (g_frame_tracker == &st->frame_tracker) {
+        g_frame_tracker = NULL;
     }
 
     g_free(st);
@@ -1274,7 +1330,7 @@ static int shadow_rt_ensure(PPCMacGPUMetalState *st,
 
             static int srt_grow_log = 0;
             if (srt_grow_log < 60) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[SRT_GROW] "
                     "rt_off=0x%x rt_pitch=%u "
                     "old_size=(%u,%u) new_size=(%u,%u) "
@@ -1472,7 +1528,7 @@ static void metal_srt_write_through(void *opaque, uint8_t *vram_ptr,
 
     static int wt_log = 0;
     if (wt_log < 60) {
-        fprintf(stderr, "[SRT_WRITE_THROUGH] off=0x%x pitch=%u "
+        gpu_diag_printf("[SRT_WRITE_THROUGH] off=0x%x pitch=%u "
                 "dst=(%u,%u) %ux%u srt=%ux%u written=%u\n",
                 dst_offset, dst_pitch_pixels,
                 dst_x, dst_y, width, height, sw, sh, written);
@@ -1624,7 +1680,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
             SurfaceClass sc = classify_surface(blit->src_offset,
                                                 src_pitch_pixels,
                                                 blit->dst_offset);
-            fprintf(stderr, "[SRT_SELECT] src=0x%x pitch=%u slot=-1 "
+            gpu_diag_printf("[SRT_SELECT] src=0x%x pitch=%u slot=-1 "
                     "class=%s dst=0x%x decision=VRAM_FALLBACK\n",
                     blit->src_offset, src_pitch_pixels,
                     surface_class_name(sc), blit->dst_offset);
@@ -1643,7 +1699,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
         SurfaceClass sc = classify_surface(blit->src_offset,
                                             src_pitch_pixels,
                                             blit->dst_offset);
-        fprintf(stderr, "[SRT_SELECT] src=0x%x pitch=%u slot=%d "
+        gpu_diag_printf("[SRT_SELECT] src=0x%x pitch=%u slot=%d "
                 "has_conflict=%d class=%s dst=0x%x decision=USE_SRT\n",
                 blit->src_offset, src_pitch_pixels, slot,
                 st->shadow_rts[slot].has_conflict,
@@ -1671,7 +1727,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
         blit_seq++;
         if (diag_count < 200) {
             uint32_t src_pitch_px = blit->src_pitch / (blit->bpp / 8);
-            fprintf(stderr, "[BLIT_SEQ] seq=%u src=0x%x pitch=%u "
+            gpu_diag_printf("[BLIT_SEQ] seq=%u src=0x%x pitch=%u "
                     "sxy=(%u,%u) dxy=(%u,%u) %ux%u slot=%d gen=%u\n",
                     blit_seq, blit->src_offset, src_pitch_px,
                     blit->src_x, blit->src_y,
@@ -1698,7 +1754,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
                 st->drag_trackers[i].copy_pending) {
                 static int drag_skip_log = 0;
                 if (drag_skip_log < 60) {
-                    fprintf(stderr,
+                    gpu_diag_printf(
                             "[DRAG_COPY_SKIP] src=0x%x reason=srt_authoritative_surface "
                             "frame=%u\n",
                             blit->src_offset,
@@ -1763,7 +1819,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
                 total_dst++;
             }
         }
-        fprintf(stderr, "[SRT_BLIT] src=0x%x pitch=%u srt=%ux%u "
+        gpu_diag_printf("[SRT_BLIT] src=0x%x pitch=%u srt=%ux%u "
                  "blit=%ux%u sxy=(%u,%u) dxy=(%u,%u) "
                  "nz_src=%u/%u nz_dst=%u/%u\n",
                  blit->src_offset, src_pitch_pixels, sw, sh,
@@ -1983,7 +2039,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
                      * First occurrence activates the opaque-pixel skip. */
                     if (!st->qe_compositing_active) {
                         st->qe_compositing_active = true;
-                        fprintf(stderr, "[QE_ACTIVE] First semi-transparent "
+                        gpu_diag_printf("[QE_ACTIVE] First semi-transparent "
                                 "pixel detected — enabling opaque skip\n");
                     }
                     /* Semi-transparent: alpha-blend with framebuffer */
@@ -2019,7 +2075,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
     {
         static int blit_diag = 0;
         if (blit_diag < 80) {
-            fprintf(stderr, "[BLIT_DIAG] src=0x%x p=%u alpha=%d "
+            gpu_diag_printf("[BLIT_DIAG] src=0x%x p=%u alpha=%d "
                     "sxy=(%u,%u) dxy=(%u,%u) %ux%u srt=%ux%u "
                     "use_dst=%d written=%u skipped=%u oob=%u\n",
                     blit->src_offset, src_pitch_pixels, alpha_mask_blit,
@@ -2077,7 +2133,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
                         (uint64_t)edge_y[ei] * srt_pitch + edge_x[ei]];
                 }
             }
-            fprintf(stderr, "[SHADOW_SCAN] src=0x%x p=%u dxy=(%u,%u) %ux%u "
+            gpu_diag_printf("[SHADOW_SCAN] src=0x%x p=%u dxy=(%u,%u) %ux%u "
                     "zero=%u trans=%u opaque=%u "
                     "first_trans=(%u,%u)=0x%08x(a=%u) "
                     "edge[TL]=0x%08x edge[+2,0]=0x%08x "
@@ -2102,7 +2158,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
                 uint32_t read_max_y = use_dst_coords
                     ? blit->dst_y + blit->height
                     : blit->src_y + blit->height;
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[SRT_EXTENT_OOB] "
                     "rt_off=0x%x rt_pitch=%u "
                     "srt_size=(%u,%u) "
@@ -2161,7 +2217,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
     if (blit_written == 0 && blit_skipped == 0) {
         static int srt_empty_log = 0;
         if (srt_empty_log < 30) {
-            fprintf(stderr, "[SRT_EMPTY_FALLBACK] src=0x%x pitch=%u "
+            gpu_diag_printf("[SRT_EMPTY_FALLBACK] src=0x%x pitch=%u "
                     "srt=%ux%u src=(%u,%u) dst=(%u,%u) %ux%u "
                     "oob=%u -> VRAM_FALLBACK\n",
                     blit->src_offset, src_pitch_pixels, sw, sh,
@@ -2200,7 +2256,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
         st->shadow_rts[slot].consumed = true;
         static int consumed_log = 0;
         if (consumed_log < 200) {
-            fprintf(stderr, "[SRT_CONSUMED] slot=%d off=0x%x pitch=%u "
+            gpu_diag_printf("[SRT_CONSUMED] slot=%d off=0x%x pitch=%u "
                     "written=%u stale=%d origin=(%d,%d)\n",
                     slot, blit->src_offset,
                     st->shadow_rts[slot].pitch_pixels,
@@ -2237,7 +2293,7 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
             { blit->dst_x + blit->width - 1, mid_y },          /* shadow inner */
             { blit->dst_x + blit->width + 5, mid_y },          /* inside body */
         };
-        fprintf(stderr, "[FB_SHADOW_DIAG] shadow strip src=0x%x dxy=(%u,%u) %ux%u "
+        gpu_diag_printf("[FB_SHADOW_DIAG] shadow strip src=0x%x dxy=(%u,%u) %ux%u "
                 "mid_y=%u fb_pixels:",
                 blit->src_offset, blit->dst_x, blit->dst_y,
                 blit->width, blit->height, mid_y);
@@ -2260,10 +2316,10 @@ static int metal_blit_2d(void *opaque, uint8_t *vram_ptr,
                                 (pi == 2) ? "mid" :
                                 (pi == 3) ? "inner" :
                                             "body";
-            fprintf(stderr, " %s[%u,%u]=0x%08x(r%u,g%u,b%u,a%u)",
+            gpu_diag_printf(" %s[%u,%u]=0x%08x(r%u,g%u,b%u,a%u)",
                     label, px, py, fb_pixel, r, g, b, a);
         }
-        fprintf(stderr, "\n");
+        gpu_diag_printf("\n");
         fb_diag++;
     }
 
@@ -2448,7 +2504,7 @@ static void r200_macrotile_validate(uint32_t pitch_pixels,
     }
 
     const char *result = (mismatch_count == 0) ? "pass" : "fail";
-    qemu_log("[RT_TILE_TEST] target_off=0x0 target_pitch=%u "
+    gpu_dlog("[RT_TILE_TEST] target_off=0x0 target_pitch=%u "
              "size=%ux%u pattern=xy_hash "
              "result=%s mismatch_count=%u "
              "first_mismatch=(%u,%u) expected=0x%08x actual=0x%08x "
@@ -2477,10 +2533,10 @@ static void r200_macrotile_validate(uint32_t pitch_pixels,
         }
     }
     if (collision_count > 0) {
-        qemu_log("[RT_TILE_TEST] COLLISION_CHECK: %u collisions detected "
+        gpu_dlog("[RT_TILE_TEST] COLLISION_CHECK: %u collisions detected "
                  "(two pixels mapped to same offset)\n", collision_count);
     } else {
-        qemu_log("[RT_TILE_TEST] COLLISION_CHECK: pass (no collisions)\n");
+        gpu_dlog("[RT_TILE_TEST] COLLISION_CHECK: pass (no collisions)\n");
     }
 
     g_free(buf);
@@ -2533,17 +2589,6 @@ static uint32_t mtl_bytes_per_element(MTLPixelFormat pf)
     default:
         return 0;
     }
-}
-
-/* Bring-up diagnostics: real per-draw work (CRC scans, probes), off by default. */
-static bool r200_diag_on(void)
-{
-    static int on = -1;
-
-    if (on < 0) {
-        on = getenv("PPCGPU_DIAG") != NULL;
-    }
-    return on;
 }
 
 static uint32_t compute_vram_region_crc(uint8_t *vram_ptr, uint64_t vram_size,
@@ -2612,7 +2657,7 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
         const int NPIX = TW * TH;               /* 16 pixels */
 
         if (TOFF + NPIX * 4 > vram_size) {
-            qemu_log("[METAL_ROUNDTRIP] SKIP: test region exceeds VRAM "
+            gpu_dlog("[METAL_ROUNDTRIP] SKIP: test region exceeds VRAM "
                      "(off=0x%x need=%u have=%" PRIu64 ")\n",
                      TOFF, NPIX * 4, vram_size);
             return;
@@ -2643,21 +2688,23 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
         uint32_t before[16];
         memcpy(before, vram_ptr + TOFF, 64);
 
-        qemu_log("[METAL_ROUNDTRIP] rt_off=0x%x size=(%u,%u) "
+        gpu_dlog("[METAL_ROUNDTRIP] rt_off=0x%x size=(%u,%u) "
                  "pattern=16_distinctive_ARGB_pixels\n", TOFF, TW, TH);
-        qemu_log("[METAL_ROUNDTRIP] before_bytes(host_u32):");
-        for (int i = 0; i < 8; i++) qemu_log(" %08x", before[i]);
-        qemu_log("\n");
+        gpu_dlog("[METAL_ROUNDTRIP] before_bytes(host_u32):");
+        for (int i = 0; i < 8; i++) gpu_dlog(" %08x", before[i]);
+        gpu_dlog("\n");
 
         /* Force a temporary RT at test size.
          * The actual draw will trigger a resize back to the correct size. */
+        [st->renderTarget release];
         st->renderTarget = nil;
+        [st->outputBuffer release];
         st->outputBuffer = nil;
         st->rt_width = 0;
         st->rt_height = 0;
 
         if (!metal_ensure_render_target(st, TW, TH)) {
-            qemu_log("[METAL_ROUNDTRIP] FAIL: RT creation failed\n");
+            gpu_dlog("[METAL_ROUNDTRIP] FAIL: RT creation failed\n");
             memcpy(vram_ptr + TOFF, saved_vram, 64);
             return;
         }
@@ -2704,22 +2751,22 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
             }
         }
 
-        qemu_log("[METAL_ROUNDTRIP] after_bytes(host_u32):");
-        for (int i = 0; i < 8; i++) qemu_log(" %08x", after[i]);
-        qemu_log("\n");
+        gpu_dlog("[METAL_ROUNDTRIP] after_bytes(host_u32):");
+        for (int i = 0; i < 8; i++) gpu_dlog(" %08x", after[i]);
+        gpu_dlog("\n");
 
         if (byte_exact) {
-            qemu_log("[METAL_ROUNDTRIP] byte_exact=yes "
+            gpu_dlog("[METAL_ROUNDTRIP] byte_exact=yes "
                      "note=Metal_load_store_preserves_bytes_correctly\n");
         } else {
-            qemu_log("[METAL_ROUNDTRIP] byte_exact=no "
+            gpu_dlog("[METAL_ROUNDTRIP] byte_exact=no "
                      "first_mismatch=(%u,%u) "
                      "before_pixel=0x%08x after_pixel=0x%08x "
                      "note=Metal_load_store_CORRUPTS_bytes\n",
                      first_mm % TW, first_mm / TW, mm_before, mm_after);
             /* Dump all 16 pixels for forensic analysis */
             for (int i = 0; i < NPIX; i++) {
-                qemu_log("[METAL_ROUNDTRIP] pixel[%d,%d]: "
+                gpu_dlog("[METAL_ROUNDTRIP] pixel[%d,%d]: "
                          "test_argb=0x%08x vram_before=0x%08x "
                          "vram_after=0x%08x %s\n",
                          i % TW, i / TW, test_argb[i],
@@ -2732,7 +2779,9 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
         memcpy(vram_ptr + TOFF, saved_vram, 64);
 
         /* Reset RT so the actual draw recreates it at the right size */
+        [st->renderTarget release];
         st->renderTarget = nil;
+        [st->outputBuffer release];
         st->outputBuffer = nil;
         st->rt_width = 0;
         st->rt_height = 0;
@@ -2745,47 +2794,47 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
  */
 static void metal_pixel_format_audit(void)
 {
-    qemu_log("\n========== [PIXEL_FORMAT_AUDIT] Full Pipeline ==========\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=1_vram_storage "
+    gpu_dlog("\n========== [PIXEL_FORMAT_AUDIT] Full Pipeline ==========\n");
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=1_vram_storage "
              "format=BE_ARGB8888 byte_order=[A,R,G,B] "
              "conversion=none swap=no "
              "note=PPC_guest_writes_big_endian_XRGB/ARGB\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=2_metal_load_vram_region "
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=2_metal_load_vram_region "
              "format=BGRA8Unorm byte_order=[B,G,R,A]_LE "
              "conversion=bswap32_per_pixel swap=yes "
              "note=*(u32*)(vram)_reads_LE=0xBGRA_then_bswap32=0xARGB_"
              "stored_as_LE_u32_gives_bytes[B,G,R,A]_matches_BGRA8Unorm\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=3_metal_texture_from_vram "
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=3_metal_texture_from_vram "
              "format=BGRA8Unorm byte_order=[B,G,R,A]_LE "
              "conversion=bswap32_per_pixel swap=yes "
              "note=same_as_stage2_for_source_textures\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=4_metal_render_target "
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=4_metal_render_target "
              "format=MTLPixelFormatBGRA8Unorm byte_order=[B,G,R,A] "
              "conversion=none swap=no "
              "note=Metal_standard_BGRA_RT\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=5_fragment_shader_output "
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=5_fragment_shader_output "
              "format=float4(R,G,B,A) byte_order=N/A "
              "conversion=Metal_auto_maps_RGBA_to_BGRA_storage swap=no "
              "note=shader_returns_float4(r,g,b,a)_Metal_stores_as_BGRA\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=6_metal_writeback_vram_region "
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=6_metal_writeback_vram_region "
              "format=BE_ARGB8888 byte_order=[A,R,G,B] "
              "conversion=bswap32_per_pixel swap=yes "
              "note=reads_LE_BGRA_u32=0xARGB_bswap32=0xBGRA_reversed_"
              "stored_as_LE_gives_bytes[A,R,G,B]=BE_ARGB\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] stage=7_display_scanout "
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] stage=7_display_scanout "
              "format=PIXMAN_x8r8g8b8 byte_order=[B,G,R,X]_LE "
              "conversion=bswap32_per_pixel swap=yes "
              "note=VRAM_BE[A,R,G,B]_read_as_LE_u32=0xBGRA_"
              "bswap32=0xARGB_stored_as_LE_bytes[B,G,R,X]_"
              "Cocoa_kCGBitmapByteOrder32Little_interprets_correctly\n");
-    qemu_log("[PIXEL_FORMAT_AUDIT] summary="
+    gpu_dlog("[PIXEL_FORMAT_AUDIT] summary="
              "load_bswap+writeback_bswap_cancel_for_NOP_draws | "
              "net_path=VRAM_BE_ARGB->bswap->Metal_BGRA->render->"
              "bswap->VRAM_BE_ARGB->bswap->shadow_LE_XRGB->Cocoa | "
              "total_swaps=3(load+writeback+scanout) | "
              "net=1_swap(scanout_only_for_passthrough) | "
              "double_swap_risk=NONE_if_load_and_writeback_symmetric\n");
-    qemu_log("==========================================================\n\n");
+    gpu_dlog("==========================================================\n\n");
 }
 
 /*
@@ -2821,7 +2870,7 @@ static void metal_draw_pixel_audit(PPCMacGPUMetalState *st,
     if (bb_w > 2 && bb_h > 2)
         samples[nsamp++] = (typeof(samples[0])){bb_x + bb_w - 1, bb_y + bb_h - 1};
 
-    qemu_log("[DRAW_PIXEL_AUDIT] draw_id=%d kind=%s "
+    gpu_dlog("[DRAW_PIXEL_AUDIT] draw_id=%d kind=%s "
              "target_off=0x%x target_pitch=%u "
              "tex_off=0x%x tex_pitch=%u tex_size=%ux%u "
              "bbox=(%u,%u)-(%u,%u) blend_src=0x%x blend_dst=0x%x\n",
@@ -2857,7 +2906,7 @@ static void metal_draw_pixel_audit(PPCMacGPUMetalState *st,
         }
         uint32_t tex_argb = __builtin_bswap32(tex_raw);
 
-        qemu_log("[DRAW_PIXEL_AUDIT] sample[%d] coord=(%u,%u) "
+        gpu_dlog("[DRAW_PIXEL_AUDIT] sample[%d] coord=(%u,%u) "
                  "rt_before_argb=0x%08x tex_argb=0x%08x "
                  "rt_raw_host=0x%08x tex_raw_host=0x%08x\n",
                  s, sx, sy, rt_argb, tex_argb, rt_raw, tex_raw);
@@ -2892,7 +2941,7 @@ static void metal_draw_pixel_audit_after(uint8_t *vram_ptr, uint64_t vram_size,
             rt_raw = *(uint32_t *)(vram_ptr + rt_off);
         }
         uint32_t rt_argb = __builtin_bswap32(rt_raw);
-        qemu_log("[DRAW_PIXEL_AUDIT] draw_id=%d sample[%d] "
+        gpu_dlog("[DRAW_PIXEL_AUDIT] draw_id=%d sample[%d] "
                  "rt_after_argb=0x%08x rt_after_raw_host=0x%08x\n",
                  draw_num, s, rt_argb, rt_raw);
     }
@@ -2908,7 +2957,7 @@ static void metal_wallpaper_texture_audit(uint8_t *vram_ptr, uint64_t vram_size,
                                            uint32_t tx_width, uint32_t tx_height,
                                            uint32_t tx_format)
 {
-    qemu_log("[WALLPAPER_SOURCE] tex_off=0x%x tex_pitch=%u "
+    gpu_dlog("[WALLPAPER_SOURCE] tex_off=0x%x tex_pitch=%u "
              "tex_format=0x%x tex_size=%ux%u\n",
              tx_offset, tx_pitch, tx_format, tx_width, tx_height);
 
@@ -2926,7 +2975,7 @@ static void metal_wallpaper_texture_audit(uint8_t *vram_ptr, uint64_t vram_size,
         uint64_t byte_off = (uint64_t)tx_offset +
             (uint64_t)v * tx_pitch + (uint64_t)u * 4;
         if (byte_off + 4 > vram_size) {
-            qemu_log("[WALLPAPER_SOURCE] sample_coord=(%u,%u) "
+            gpu_dlog("[WALLPAPER_SOURCE] sample_coord=(%u,%u) "
                      "SKIP: exceeds VRAM\n", u, v);
             continue;
         }
@@ -2942,7 +2991,7 @@ static void metal_wallpaper_texture_audit(uint8_t *vram_ptr, uint64_t vram_size,
          * and some color variation (not all zeros unless transparent) */
         bool plausible = (a > 0 || (r == 0 && g == 0 && b == 0));
 
-        qemu_log("[WALLPAPER_SOURCE] sample_coord=(%u,%u) "
+        gpu_dlog("[WALLPAPER_SOURCE] sample_coord=(%u,%u) "
                  "raw_bytes=%02x,%02x,%02x,%02x "
                  "decoded_argb=0x%08x (A=%u R=%u G=%u B=%u) "
                  "plausible=%s\n",
@@ -2956,12 +3005,12 @@ static void metal_wallpaper_texture_audit(uint8_t *vram_ptr, uint64_t vram_size,
     }
 
     /* Dump first 16 raw bytes for forensic analysis */
-    if (tx_offset + 16 <= vram_size) {
-        qemu_log("[WALLPAPER_SOURCE] raw_bytes(first16):");
+    if ((uint64_t)tx_offset + 16 <= vram_size) {
+        gpu_dlog("[WALLPAPER_SOURCE] raw_bytes(first16):");
         for (int i = 0; i < 16; i++) {
-            qemu_log(" %02x", vram_ptr[tx_offset + i]);
+            gpu_dlog(" %02x", vram_ptr[tx_offset + i]);
         }
-        qemu_log("\n");
+        gpu_dlog("\n");
     }
 }
 
@@ -2989,7 +3038,7 @@ static void metal_load_vram_region(PPCMacGPUMetalState *st,
     if (rx + rw > st->rt_width) {
         static int load_clamp_log = 0;
         if (load_clamp_log < 5) {
-            qemu_log("[RT_CLAMP] load_vram_region: rx=%u rw=%u > rt_w=%u, "
+            gpu_dlog("[RT_CLAMP] load_vram_region: rx=%u rw=%u > rt_w=%u, "
                      "clamping to %u\n", rx, rw, st->rt_width,
                      st->rt_width - rx);
             load_clamp_log++;
@@ -3003,7 +3052,7 @@ static void metal_load_vram_region(PPCMacGPUMetalState *st,
 
     static bool logged_tile_mode = false;
     if (!logged_tile_mode) {
-        qemu_log("[RT_TILE] load_vram_region: micro=%d macro=%d pitch=%u "
+        gpu_dlog("[RT_TILE] load_vram_region: micro=%d macro=%d pitch=%u "
                  "off=0x%x region=(%u,%u %ux%u)\n",
                  micro_tiled, macro_tiled, pitch_pixels,
                  color_offset, rx, ry, rw, rh);
@@ -3055,7 +3104,7 @@ static void metal_writeback_vram_region(PPCMacGPUMetalState *st,
 
     static bool logged_tile_mode = false;
     if (!logged_tile_mode) {
-        qemu_log("[RT_TILE] writeback_vram_region: micro=%d macro=%d pitch=%u "
+        gpu_dlog("[RT_TILE] writeback_vram_region: micro=%d macro=%d pitch=%u "
                  "off=0x%x region=(%u,%u %ux%u)\n",
                  micro_tiled, macro_tiled, pitch_pixels,
                  color_offset, rx, ry, rw, rh);
@@ -3091,7 +3140,7 @@ static void metal_writeback_vram_region(PPCMacGPUMetalState *st,
                                    + mc_tile_idx * (256 * 16)
                                    + (uint64_t)mc_in_y * 256
                                    + (uint64_t)mc_in_x * 4;
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[TILE_PATH] rt_off=0x%x path=metal_writeback "
                     "tiling_applied=%s formula=metal_macro "
                     "x=%u y=%u pitch=%u "
@@ -3132,7 +3181,7 @@ static void metal_writeback_vram_region(PPCMacGPUMetalState *st,
                     static int wb_watch_log = 0;
                     if (r200_diag_on() && wb_watch_log < 50) {
                         uint32_t pixel_le = src_row[x];
-                        fprintf(stderr, "[VRAM_WATCH] metal_writeback "
+                        gpu_diag_printf("[VRAM_WATCH] metal_writeback "
                                 "off=0x%06llx val=0x%08x(LE) x=%u y=%u "
                                 "rt_off=0x%x\n",
                                 (unsigned long long)offset,
@@ -3163,6 +3212,28 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
      * Waiting on the split fence in that buffer cannot order CPU accesses. */
     metal_flush_r200(st);
 
+    /*
+     * Inline vertices: the count and the stride are the guest's and may
+     * reach past the packet.  Read from a copy with zeroes after the data.
+     */
+    PPCMacGPU3DDrawCmd padded_cmd;
+    g_autofree uint32_t *padded = NULL;
+    if (cmd->opcode == R200_3D_DRAW_IMMD && cmd->vertex_data) {
+        uint32_t fmt_bytes = MAX(metal_calc_vertex_stride(state), 64u);
+        uint32_t stride = cmd->vb_stride ? cmd->vb_stride
+                                         : metal_calc_vertex_stride(state);
+        if (cmd->num_vertices > 65536 || stride > 1024) {
+            return -1;
+        }
+        size_t need = (size_t)cmd->num_vertices * MAX(stride, 8u) + fmt_bytes;
+        padded = g_malloc0(need + 4);
+        memcpy(padded, cmd->vertex_data,
+               MIN(need, (size_t)cmd->vertex_data_dwords * 4));
+        padded_cmd = *cmd;
+        padded_cmd.vertex_data = padded;
+        cmd = &padded_cmd;
+    }
+
     static int metal_draw_count = 0;
     int draw_num = metal_draw_count++;
     bool verbose = r200_diag_on() &&
@@ -3174,7 +3245,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         if (0x353000 + 4 <= vram_size) {
             entry_val = *(uint32_t *)(vram_ptr + 0x353000);
         }
-        fprintf(stderr, "[ENTRY_CHECK] draw=%d ENTRY vram[0x353000]=0x%08x\n",
+        gpu_diag_printf("[ENTRY_CHECK] draw=%d ENTRY vram[0x353000]=0x%08x\n",
                 draw_num, entry_val);
     }
 
@@ -3187,10 +3258,10 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         static bool onetime_audit_done = false;
         if (enable_startup_data_audit && !onetime_audit_done) {
             onetime_audit_done = true;
-            qemu_log("\n===== METAL DATA PATH AUDIT START =====\n");
+            gpu_dlog("\n===== METAL DATA PATH AUDIT START =====\n");
             metal_pixel_format_audit();   /* Phase C */
             metal_roundtrip_test(st, vram_ptr, vram_size);  /* Phase A */
-            qemu_log("===== METAL DATA PATH AUDIT END =====\n\n");
+            gpu_dlog("===== METAL DATA PATH AUDIT END =====\n\n");
         }
     }
 
@@ -3216,7 +3287,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                  (src_blend == R200_BLEND_GL_ONE &&
                                   dst_blend == R200_BLEND_GL_ONE_MINUS_SRC_ALPHA) ?
                                  "PREMUL(one+omsa)" : "other";
-        qemu_log("METAL_3D[%d]: draw src=0x%x dst=0x%x blend=%s "
+        gpu_dlog("METAL_3D[%d]: draw src=0x%x dst=0x%x blend=%s "
                  "color_wr=%d rb3d_cntl=0x%x pitch_raw=0x%x\n",
                  draw_num, src_blend, dst_blend, blend_name,
                  color_write_en, state->rb3d_cntl, state->rb3d_colorpitch);
@@ -3254,7 +3325,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             static bool validated = false;
             if (!validated) {
                 validated = true;
-                qemu_log("[RT_TILE] First tiled draw: pitch=%u micro=%d macro=%d "
+                gpu_dlog("[RT_TILE] First tiled draw: pitch=%u micro=%d macro=%d "
                          "pitch_raw=0x%x offset=0x%x\n",
                          color_pitch_pixels, micro_tiled, macro_tiled,
                          state->rb3d_colorpitch, color_offset);
@@ -3394,7 +3465,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             /* TEX_0 disabled in PP_CNTL — vertex color only */
             static int tex_disabled_log = 0;
             if (tex_disabled_log < 30) {
-                fprintf(stderr, "[TEX0_DISABLED] d=%d pp_cntl=0x%x "
+                gpu_diag_printf("[TEX0_DISABLED] d=%d pp_cntl=0x%x "
                         "r100_off=0x%x r200_off=0x%x — using vertex color only\n",
                         draw_num, state->pp_cntl,
                         state->r100_pp_txoffset_0,
@@ -3413,21 +3484,21 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             static int gart_tex_log = 0;
             if (tx_offset >= 0x3c00000 && tx_offset <= 0xbbfffff) {
                 if (gart_tex_log < 20) {
-                    fprintf(stderr, "[TEX_GART] draw=%d tex_off=0x%x "
+                    gpu_diag_printf("[TEX_GART] draw=%d tex_off=0x%x "
                             "IS IN GART/AIC RANGE — sys RAM texture!\n",
                             draw_num, tx_offset);
                     gart_tex_log++;
                 }
             } else if (tx_offset >= 0x10000000 && tx_offset <= 0x17ffffff) {
                 if (gart_tex_log < 20) {
-                    fprintf(stderr, "[TEX_AGP] draw=%d tex_off=0x%x "
+                    gpu_diag_printf("[TEX_AGP] draw=%d tex_off=0x%x "
                             "IS IN AGP APERTURE — needs AGP translation!\n",
                             draw_num, tx_offset);
                     gart_tex_log++;
                 }
             } else if (tx_offset >= 0x3BF0000) {
                 if (gart_tex_log < 20) {
-                    fprintf(stderr, "[TEX_GART] draw=%d tex_off=0x%x "
+                    gpu_diag_printf("[TEX_GART] draw=%d tex_off=0x%x "
                             "ABOVE MC_FB_TOP (0x3BF0000)!\n",
                             draw_num, tx_offset);
                     gart_tex_log++;
@@ -3444,7 +3515,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     state->r100_pp_txformat_0 : state->pp_txformat_0;
                 bool tex_micro = (txfmt_full >> 16) & 1;
                 bool tex_macro = (txfmt_full >> 17) & 1;
-                qemu_log("METAL_3D[%d]: tex off=0x%x %ux%u pitch=%u "
+                gpu_dlog("METAL_3D[%d]: tex off=0x%x %ux%u pitch=%u "
                          "fmt=0x%x txfmt_raw=0x%x tex_micro=%d tex_macro=%d\n",
                          draw_num, tx_offset, tx_width, tx_height,
                          tx_pitch, tx_format, txfmt_full, tex_micro, tex_macro);
@@ -3478,7 +3549,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     if (tex_end <= st->vram_size && tx_width > 0 && tx_height > 0) {
                         uint32_t sx[3] = { 0, tx_width / 2, tx_width - 1 };
                         uint32_t sy[3] = { 0, tx_height / 2, tx_height - 1 };
-                        fprintf(stderr, "[TEX_PROBE] draw=%d off=0x%x %ux%u "
+                        gpu_diag_printf("[TEX_PROBE] draw=%d off=0x%x %ux%u "
                                 "pitch=%u fmt=0x%x blend=src%x_dst%x "
                                 "target=0x%x samples:",
                                 draw_num, tx_offset, tx_width, tx_height,
@@ -3492,7 +3563,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                 if (addr + 4 <= st->vram_size) {
                                     uint32_t pix = *(uint32_t *)(
                                         st->vram_ptr + addr);
-                                    fprintf(stderr, " (%u,%u)=0x%08x",
+                                    gpu_diag_printf(" (%u,%u)=0x%08x",
                                             sx[gx], sy[gy], pix);
                                 }
                             }
@@ -3520,7 +3591,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                 }
                             }
                         }
-                        fprintf(stderr, " unique=%d nonzero=%d\n", unique, nonzero);
+                        gpu_diag_printf(" unique=%d nonzero=%d\n", unique, nonzero);
                     }
                 }
             }
@@ -3548,13 +3619,14 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             static int full_dump_count = 0;
             if (full_dump_count < 600) {
                 uint32_t s0 = 0, s1 = 0;
-                if (textured && tx_offset + 4 <= st->vram_size) {
+                if (textured && (uint64_t)tx_offset + 4 <= st->vram_size) {
                     s0 = *(uint32_t *)(vram_ptr + tx_offset);
                 }
-                if (textured && tx_offset + tx_pitch * (tx_height / 2) + 4 <= st->vram_size) {
+                if (textured && tx_offset + (uint64_t)tx_pitch * (tx_height / 2) + 4
+                    <= st->vram_size) {
                     s1 = *(uint32_t *)(vram_ptr + tx_offset + tx_pitch * (tx_height / 2));
                 }
-                fprintf(stderr, "[DRAW_FULL] d=%d tex=0x%x %ux%u p=%u fmt=%x "
+                gpu_diag_printf("[DRAW_FULL] d=%d tex=0x%x %ux%u p=%u fmt=%x "
                         "blend=%x_%x tgt=0x%x tp=%u s0=0x%08x smid=0x%08x "
                         "textured=%d\n",
                         draw_num, textured ? tx_offset : 0,
@@ -3567,7 +3639,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
                 /* Log combiner state for I8 texture draws */
                 if (textured && tx_format == R200_TXFORMAT_I8) {
-                    fprintf(stderr, "  [I8_COMBINER] d=%d pp_cntl=0x%x "
+                    gpu_diag_printf("  [I8_COMBINER] d=%d pp_cntl=0x%x "
                             "txcblend_0=0x%x txablend_0=0x%x "
                             "txcblend2_0=0x%x txablend2_0=0x%x "
                             "r100_fmt=0x%x vtx_col=(%.3f,%.3f,%.3f,%.3f)\n",
@@ -3593,7 +3665,11 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                     num_verts, stride, vertices,
                                     tex0_hw_enabled);
         } else if (cmd->opcode == R200_3D_DRAW_VBUF) {
-            if (cmd->vb_addr + (uint64_t)num_verts * cmd->vb_stride <= vram_size) {
+            /* the last vertex is read whole, whatever the stride says */
+            uint32_t span = MAX(cmd->vb_stride,
+                                metal_calc_vertex_stride(state));
+            if (cmd->vb_addr + (uint64_t)(num_verts - 1) * cmd->vb_stride +
+                span <= vram_size) {
                 const uint32_t *vb_data = (const uint32_t *)(vram_ptr + cmd->vb_addr);
                 metal_extract_vertices(state, vb_data, num_verts,
                                         cmd->vb_stride, vertices,
@@ -3615,7 +3691,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             if (num_verts <= 8 && vtx_dump_finder < 20 &&
                 ((color_offset == 0x900000 && color_pitch_pixels == 832) ||
                  (color_offset == 0x300000 && color_pitch_pixels == 896))) {
-                fprintf(stderr, "[VTX_DUMP_WIN] draw=%d nverts=%u tgt=0x%x tp=%u "
+                gpu_diag_printf("[VTX_DUMP_WIN] draw=%d nverts=%u tgt=0x%x tp=%u "
                         "v0=(%.1f,%.1f) v1=(%.1f,%.1f) v2=(%.1f,%.1f) v3=(%.1f,%.1f)\n",
                         draw_num, num_verts, color_offset, color_pitch_pixels,
                         vertices[0].position[0], vertices[0].position[1],
@@ -3628,12 +3704,12 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 vtx_dump_finder++;
             }
             if (textured && vtx_dump_count < 30 && num_verts <= 8) {
-                fprintf(stderr, "[VTX_DUMP] draw=%d nverts=%u prim=%u "
+                gpu_diag_printf("[VTX_DUMP] draw=%d nverts=%u prim=%u "
                         "tex=0x%x blend=src%x_dst%x target=0x%x\n",
                         draw_num, num_verts, cmd->prim_type,
                         tx_offset, src_blend, dst_blend, color_offset);
                 for (uint32_t vi = 0; vi < num_verts; vi++) {
-                    fprintf(stderr, "  v%u: pos=(%.1f,%.1f) "
+                    gpu_diag_printf("  v%u: pos=(%.1f,%.1f) "
                             "tc=(%.3f,%.3f) color=(%.2f,%.2f,%.2f,%.2f)\n",
                             vi,
                             vertices[vi].position[0],
@@ -3677,7 +3753,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
             /* Sample 4 corners of texture if textured */
             uint32_t corner[4] = {0, 0, 0, 0};
-            if (textured && tx_offset + 4 <= st->vram_size) {
+            if (textured && (uint64_t)tx_offset + 4 <= st->vram_size) {
                 uint64_t addrs[4] = {
                     (uint64_t)tx_offset,
                     (uint64_t)tx_offset + ((uint64_t)(tx_width - 1)) * 4,
@@ -3691,7 +3767,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 }
             }
 
-            fprintf(stderr,
+            gpu_diag_printf(
                 "[GAP_DRAW] draw=%d tex_off=0x%x tex=%ux%u "
                 "bbox=(%.0f,%.0f)-(%.0f,%.0f) blend=src%x_dst%x "
                 "role=%s corners=0x%08x,0x%08x,0x%08x,0x%08x "
@@ -3726,7 +3802,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             }
                         }
                     }
-                    fprintf(stderr,
+                    gpu_diag_printf(
                         "[TILE_CHECK] draw=%d range=0x353000-0x413000 "
                         "nonzero_samples=%d/%d first_nz=0x%x(0x%08x)\n",
                         draw_num, nonzero_count,
@@ -3789,7 +3865,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 uint32_t new_h = (need_h > rt_height) ? need_h : rt_height;
                 static int rt_expand_log = 0;
                 if (rt_expand_log < 40) {
-                    qemu_log("METAL_3D[%d]: RT expand %ux%u -> %ux%u "
+                    gpu_dlog("METAL_3D[%d]: RT expand %ux%u -> %ux%u "
                              "(vertices max=%.0f,%.0f pitch=%u vp_yscale=%.1f)\n",
                              draw_num, rt_width, rt_height,
                              new_w, new_h, max_x, max_y,
@@ -3822,7 +3898,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             color_pitch_pixels == 1024 && bb_x < 100) {
             static int shadow_bar_log = 0;
             if (shadow_bar_log < 100) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[SHADOW_BAR] d=%d off=0x%x bbox=(%u,%u %ux%u) "
                     "tex=0x%x %ux%u "
                     "v0=(%.1f,%.1f) v1=(%.1f,%.1f) "
@@ -3845,7 +3921,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         if (color_pitch_pixels <= 256) {
             static int small_pitch_log = 0;
             if (small_pitch_log < 80) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[SMALL_PITCH_DRAW] d=%d off=0x%x pitch=%u "
                     "verts=(%.1f,%.1f)-(%.1f,%.1f) "
                     "rt=%ux%u bb=(%u,%u %ux%u) "
@@ -3864,7 +3940,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         if (textured && tx_height == 28 && (tx_width == 48 || tx_width == 256)) {
             static int mb_log = 0;
             if (mb_log < 60) {
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[MENUBAR_DRAW] d=%d tex=0x%x %ux%u p=%u "
                     "verts=(%.1f,%.1f)-(%.1f,%.1f) "
                     "bb=(%u,%u %ux%u) blend=%x_%x "
@@ -3883,7 +3959,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
                 /* Dump combiner state + vertices for 48x28 overlay draws */
                 if (textured && tx_width == 48) {
-                    fprintf(stderr,
+                    gpu_diag_printf(
                         "  [COMBINER] pp_cntl=0x%x pp_txcblend_0=0x%x "
                         "pp_txablend_0=0x%x pp_txcblend2_0=0x%x "
                         "pp_txablend2_0=0x%x\n"
@@ -3896,7 +3972,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         cmd->vb_stride,
                         state->se_vte_cntl, state->se_cntl, state->re_cntl);
                     for (uint32_t vi = 0; vi < num_verts && vi < 4; vi++) {
-                        fprintf(stderr,
+                        gpu_diag_printf(
                             "  v%u: pos=(%.1f,%.1f) tc=(%.2f,%.2f) "
                             "col=(%.3f,%.3f,%.3f,%.3f)\n",
                             vi,
@@ -3909,11 +3985,11 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             vertices[vi].color[2],
                             vertices[vi].color[3]);
                     }
-                    fprintf(stderr, "  tex_size=(%f,%f) viewport_size=(%u,%u)\n",
+                    gpu_diag_printf("  tex_size=(%f,%f) viewport_size=(%u,%u)\n",
                             (float)tx_width, (float)tx_height,
                             rt_width, rt_height);
                     /* Dump first row of texture at multiple columns */
-                    fprintf(stderr, "[MB_TEX_DUMP] d=%d tex=0x%x %ux%u pitch=%u:\n",
+                    gpu_diag_printf("[MB_TEX_DUMP] d=%d tex=0x%x %ux%u pitch=%u:\n",
                             draw_num, tx_offset, tx_width, tx_height, tx_pitch);
                     for (uint32_t col = 0; col < tx_width && col < 48; col += 4) {
                         uint64_t addr = (uint64_t)tx_offset + (uint64_t)col * 4;
@@ -3921,11 +3997,11 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             uint32_t raw = *(uint32_t *)(vram_ptr + addr);
                             uint8_t a = raw & 0xFF;
                             uint8_t r = (raw >> 8) & 0xFF;
-                            fprintf(stderr, "  row0,col%2u: A=%3u R=%3u  ",
+                            gpu_diag_printf("  row0,col%2u: A=%3u R=%3u  ",
                                     col, a, r);
                         }
                     }
-                    fprintf(stderr, "\n");
+                    gpu_diag_printf("\n");
                     /* Dump column 0 and column 24 at each row */
                     for (uint32_t row = 0; row < tx_height && row < 28; row++) {
                         uint64_t addr0 = (uint64_t)tx_offset +
@@ -3938,7 +4014,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             raw24 = *(uint32_t *)(vram_ptr + addr24);
                         uint8_t a0 = raw0 & 0xFF, r0 = (raw0>>8) & 0xFF;
                         uint8_t a24 = raw24 & 0xFF, r24 = (raw24>>8) & 0xFF;
-                        fprintf(stderr, "  row%2u: col0 A=%3u R=%3u | "
+                        gpu_diag_printf("  row%2u: col0 A=%3u R=%3u | "
                                 "col24 A=%3u R=%3u\n",
                                 row, a0, r0, a24, r24);
                     }
@@ -3947,7 +4023,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         }
 
         if (verbose) {
-            qemu_log("METAL_3D[%d]: prim=%u nverts=%u textured=%d "
+            gpu_dlog("METAL_3D[%d]: prim=%u nverts=%u textured=%d "
                      "tiled=%d(micro=%d,macro=%d) "
                      "v0=(%.1f,%.1f) bbox=(%u,%u %ux%u) blend src=0x%x dst=0x%x\n",
                      draw_num, cmd->prim_type, num_verts, textured,
@@ -3960,7 +4036,8 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         {
             /* Phase E: First additive (wallpaper) textured draw */
             static bool wallpaper_audit_done = false;
-            if (!wallpaper_audit_done && textured && is_additive &&
+            if (r200_diag_on() &&
+                    !wallpaper_audit_done && textured && is_additive &&
                 bb_w > 4 && bb_h > 4) {
                 wallpaper_audit_done = true;
                 metal_wallpaper_texture_audit(vram_ptr, vram_size,
@@ -3976,7 +4053,8 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             static bool window_audit_done = false;
             bool is_premul = (src_blend == R200_BLEND_GL_ONE &&
                               dst_blend == R200_BLEND_GL_ONE_MINUS_SRC_ALPHA);
-            if (!window_audit_done && textured && is_premul &&
+            if (r200_diag_on() &&
+                    !window_audit_done && textured && is_premul &&
                 bb_w > 4 && bb_h > 4) {
                 window_audit_done = true;
                 metal_draw_pixel_audit(st, vram_ptr, vram_size,
@@ -4027,7 +4105,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 uint32_t color_write_mask = state->rb3d_cntl & 0xF;
 
                 /* Phase A: pick */
-                qemu_log("[REP_DRAW_PICK] draw_id=%d signature=nop_cw1_blend%08x "
+                gpu_dlog("[REP_DRAW_PICK] draw_id=%d signature=nop_cw1_blend%08x "
                          "target_off=0x%x target_pitch=%u prim=%u "
                          "blend=0x%08x color_write=1 textured=%d "
                          "vertex_count=%u bbox=(%u,%u)-(%u,%u) count_seen=%d\n",
@@ -4036,7 +4114,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                          bb_x, bb_y, bb_x + bb_w, bb_y + bb_h, audit_count);
 
                 /* Phase B: full state decode */
-                qemu_log("[REP_DRAW_STATE] draw_id=%d "
+                gpu_dlog("[REP_DRAW_STATE] draw_id=%d "
                          "signature=nop_cw1_blend%08x "
                          "target_off=0x%x target_pitch=%u "
                          "macro=%d micro=%d "
@@ -4087,7 +4165,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             /* Empty bbox or no color write — nothing to render */
             g_free(vertices);
             if (verbose) {
-                qemu_log("[METAL_DRAW] %d: skip (bb=%ux%u color_wr=%d)\n",
+                gpu_dlog("[METAL_DRAW] %d: skip (bb=%ux%u color_wr=%d)\n",
                          draw_num, bb_w, bb_h, color_write_en);
             }
         } else {
@@ -4121,12 +4199,12 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 }
                 /* Log summary at draws 100, 500, 1000 */
                 if (draw_num == 100 || draw_num == 500 || draw_num == 1000) {
-                    fprintf(stderr, "[DRAW_SUMMARY] at draw %d: %d total "
+                    gpu_diag_printf("[DRAW_SUMMARY] at draw %d: %d total "
                             "(%d nop, %d real)\n",
                             draw_num, metal_exec_count,
                             metal_nop_count, metal_real_count);
                     for (int ot = 0; ot < offset_count_used; ot++) {
-                        fprintf(stderr, "  off=0x%x: %d draws\n",
+                        gpu_diag_printf("  off=0x%x: %d draws\n",
                                 offset_counts[ot].offset,
                                 offset_counts[ot].count);
                     }
@@ -4174,7 +4252,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         frame_tracker_next_pass(&st->frame_tracker);
                         static int pc_log = 0;
                         if (pc_log < 20) {
-                            qemu_log("METAL_3D[%d]: pitch conflict at 0x%x: "
+                            gpu_dlog("METAL_3D[%d]: pitch conflict at 0x%x: "
                                      "was %u now %u - clearing RT\n",
                                      draw_num, color_offset,
                                      st->rt_pitch_cache[found].pitch,
@@ -4223,7 +4301,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 if (bb_x + bb_w > st->rt_width) {
                     static int bb_clamp_log = 0;
                     if (bb_clamp_log < 10) {
-                        qemu_log("[RT_CLAMP] draw=%d bb_x=%u bb_w=%u > "
+                        gpu_dlog("[RT_CLAMP] draw=%d bb_x=%u bb_w=%u > "
                                  "rt_w=%u, clamping\n",
                                  draw_num, bb_x, bb_w, st->rt_width);
                         bb_clamp_log++;
@@ -4313,7 +4391,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     {
                         static int srt_pre_clear_log = 0;
                         if (srt_pre_clear_log < 300) {
-                            fprintf(stderr,
+                            gpu_diag_printf(
                                 "[SRT_FRAME_CLEAR] slot=%d off=0x%x "
                                 "pitch=%u d=%d gen=%u bb=(%u,%u %ux%u) "
                                 "srt=%ux%u nz_before_y300=%u consumed=%u "
@@ -4357,7 +4435,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                 128 >= bb_x && 128 < bb_x + bb_w &&
                                 30 >= bb_y && 30 < bb_y + bb_h)
                                 p2 = srt_pixels[(uint64_t)30 * sw + 128];
-                            fprintf(stderr,
+                            gpu_diag_printf(
                                 "[SRT_CYAN_CHECK] d=%d off=0x%x pitch=%u "
                                 "blend=%u/%u consumed=%d "
                                 "bb=(%u,%u %ux%u) "
@@ -4418,7 +4496,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
                     static int srt_load_log = 0;
                     if (srt_load_log < 10) {
-                        qemu_log("[SHADOW_RT] load draw=%d "
+                        gpu_dlog("[SHADOW_RT] load draw=%d "
                                  "off=0x%x pitch=%u "
                                  "bbox=(%u,%u %ux%u) "
                                  "from shadow slot=%d\n",
@@ -4495,19 +4573,19 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     indices[q * 6 + 4] = base + 2;
                     indices[q * 6 + 5] = base + 3;
                 }
-                indexBuffer = [st->device
+                indexBuffer = [[st->device
                     newBufferWithBytes:indices
                                length:index_count * sizeof(uint16_t)
-                              options:MTLResourceStorageModeShared];
+                              options:MTLResourceStorageModeShared] autorelease];
                 g_free(indices);
                 use_indexed_draw = true;
             }
 
             /* Create vertex buffer */
-            id<MTLBuffer> vertexBuffer = [st->device
+            id<MTLBuffer> vertexBuffer = [[st->device
                 newBufferWithBytes:vertices
                            length:num_verts * sizeof(MetalVertex)
-                          options:MTLResourceStorageModeShared];
+                          options:MTLResourceStorageModeShared] autorelease];
             g_free(vertices);
             if (!vertexBuffer) return -1;
 
@@ -4590,7 +4668,9 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 uint32_t sc_bottom = (sc_wh >> 16) & 0x3FFF;
 
                 /* Only apply if scissor defines a valid sub-region */
+                /* a corner off the target would wrap the size below */
                 if (sc_right > sc_left && sc_bottom > sc_top &&
+                    sc_left < rt_width && sc_top < rt_height &&
                     (sc_left > 0 || sc_top > 0 ||
                      sc_right < rt_width || sc_bottom < rt_height)) {
                     uint32_t s_x = sc_left;
@@ -4638,7 +4718,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
                 /* Create sampler with correct filter + wrapping */
                 MTLSamplerDescriptor *sd =
-                    [[MTLSamplerDescriptor alloc] init];
+                    [[[MTLSamplerDescriptor alloc] init] autorelease];
                 sd.minFilter = (mag_filter == 1)
                     ? MTLSamplerMinMagFilterLinear
                     : MTLSamplerMinMagFilterNearest;
@@ -4646,7 +4726,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 sd.sAddressMode = s_mode;
                 sd.tAddressMode = t_mode;
                 id<MTLSamplerState> samp =
-                    [st->device newSamplerStateWithDescriptor:sd];
+                    [[st->device newSamplerStateWithDescriptor:sd] autorelease];
                 [encoder setFragmentSamplerState:samp atIndex:0];
 
                 /* Log wrapping mode for menu bar draws */
@@ -4654,7 +4734,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     bb_h > 0 && bb_h <= 30) {
                     static int wrap_log = 0;
                     if (wrap_log < 40) {
-                        fprintf(stderr,
+                        gpu_diag_printf(
                             "[MB_WRAP] d=%d txfilter=0x%08x "
                             "clamp_s=%u clamp_t=%u "
                             "tex=%ux%u bb=(%u,%u %ux%u)\n",
@@ -4739,7 +4819,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                 row_at_pitch < bb_y + bb_h &&
                                 col_at_pitch >= bb_x &&
                                 col_at_pitch < bb_x + bb_w);
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[WB_TRACE] draw=%d BEFORE writeback: "
                     "vram[0x353000]=0x%08x pitch=%u row=%u col=%u "
                     "bbox=(%u,%u %ux%u) in_bbox=%d\n",
@@ -4787,7 +4867,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             : metal_calc_vertex_stride(state) / 4;
                         if (stride_dw < 2) stride_dw = 2;
                         uint32_t nv = cmd->num_vertices < 4 ? cmd->num_vertices : 4;
-                        fprintf(stderr, "[VP_DRAW_VTX] d=%d off=0x%x p=%u "
+                        gpu_diag_printf("[VP_DRAW_VTX] d=%d off=0x%x p=%u "
                                 "bbox=(%u,%u %ux%u) tex=0x%x/%s "
                                 "blend=%u/%u vte=0x%x vtx=[",
                                 draw_num, color_offset, color_pitch_pixels,
@@ -4798,12 +4878,12 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         for (uint32_t vi = 0; vi < nv; vi++) {
                             float vx = u32_to_float(cmd->vertex_data[vi * stride_dw]);
                             float vy = u32_to_float(cmd->vertex_data[vi * stride_dw + 1]);
-                            fprintf(stderr, "(%.1f,%.1f)%s", vx, vy,
+                            gpu_diag_printf("(%.1f,%.1f)%s", vx, vy,
                                     vi < nv-1 ? " " : "");
                         }
-                        fprintf(stderr, "]\n");
+                        gpu_diag_printf("]\n");
                     } else {
-                        fprintf(stderr, "[VP_DRAW] d=%d off=0x%x p=%u "
+                        gpu_diag_printf("[VP_DRAW] d=%d off=0x%x p=%u "
                                 "bbox=(%u,%u %ux%u) vp=(%.1f+%.1f, %.1f+%.1f) "
                                 "vte=0x%x\n",
                                 draw_num, color_offset, color_pitch_pixels,
@@ -4831,7 +4911,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 if (0x353000 + 4 <= vram_size) {
                     post_val = *(uint32_t *)(vram_ptr + 0x353000);
                 }
-                fprintf(stderr,
+                gpu_diag_printf(
                     "[WB_TRACE] draw=%d AFTER writeback: "
                     "vram[0x353000]=0x%08x\n",
                     draw_num, post_val);
@@ -4888,7 +4968,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         }
                         static int drag_srt_log = 0;
                         if (drag_srt_log < 100) {
-                            fprintf(stderr,
+                            gpu_diag_printf(
                                 "[SRT_SAVE_DIAG] d=%d slot=%d off=0x%x "
                                 "p=%u bb=(%u,%u %ux%u) srt=%ux%u "
                                 "nz_first50rows=%u consumed=%d stale=%d\n",
@@ -4924,7 +5004,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                 m256 = metal_out[256];
                                 m512 = metal_out[512];
                             }
-                            fprintf(stderr,
+                            gpu_diag_printf(
                                 "[MB_SRT_STATE] d=%d off=0x%x "
                                 "bb=(%u,%u %ux%u) "
                                 "srt[0]=0x%08x srt[256]=0x%08x "
@@ -4955,7 +5035,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             float vp_ys = u32_to_float(state->se_vport_yscale);
                             float vp_yo = u32_to_float(state->se_vport_yoffset);
                             uint32_t vte = state->se_vte_cntl;
-                            fprintf(stderr, "[FW_SAVE] d=%d bbox=(%u,%u %ux%u) "
+                            gpu_diag_printf("[FW_SAVE] d=%d bbox=(%u,%u %ux%u) "
                                     "rt=%ux%u m0=0x%08x mmid=0x%08x "
                                     "vp=(%.1f,%.1f,%.1f,%.1f) vte=0x%x\n",
                                     draw_num, bb_x, bb_y, bb_w, bb_h,
@@ -4967,7 +5047,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     }
                     static int srt_save_log = 0;
                     if (srt_save_log < 10) {
-                        qemu_log("[SHADOW_RT] save draw=%d slot=%d "
+                        gpu_dlog("[SHADOW_RT] save draw=%d slot=%d "
                                  "off=0x%x pitch=%u %ux%u "
                                  "bbox=(%u,%u %ux%u)\n",
                                  draw_num, srt_slot,
@@ -4984,7 +5064,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         if (srt_ext_log < 120 || (is_small && srt_ext_small_log < 60)) {
                             uint32_t alloc_w = st->shadow_rts[srt_slot].width;
                             uint32_t alloc_h = st->shadow_rts[srt_slot].height;
-                            fprintf(stderr,
+                            gpu_diag_printf(
                                 "[SRT_EXTENT_OBS] "
                                 "rt_off=0x%x rt_pitch=%u "
                                 "alloc_size=(%u,%u) "
@@ -5018,7 +5098,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 static bool dswiz_summary_done = false;
                 if (!dswiz_summary_done && draw_num == 10 && macro_tiled) {
                     dswiz_summary_done = true;
-                    fprintf(stderr,
+                    gpu_diag_printf(
                         "[DOUBLE_SWIZZLE_SUMMARY] rt_off=0x%x "
                         "metal_writes_tiled=%s "
                         "metal_write_path=direct_vram_ptr "
@@ -5042,20 +5122,22 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             {
                 static bool post_wallpaper_done = false;
                 static bool post_window_done = false;
-                if (!post_wallpaper_done && textured && is_additive &&
+                if (r200_diag_on() &&
+                    !post_wallpaper_done && textured && is_additive &&
                     bb_w > 4 && bb_h > 4) {
                     post_wallpaper_done = true;
-                    qemu_log("[DRAW_PIXEL_AUDIT] === POST-DRAW wallpaper ===\n");
+                    gpu_dlog("[DRAW_PIXEL_AUDIT] === POST-DRAW wallpaper ===\n");
                     metal_draw_pixel_audit_after(vram_ptr, vram_size,
                         color_offset, color_pitch_pixels,
                         bb_x, bb_y, bb_w, bb_h, draw_num);
                 }
-                if (!post_window_done && textured &&
+                if (r200_diag_on() &&
+                    !post_window_done && textured &&
                     src_blend == R200_BLEND_GL_ONE &&
                     dst_blend == R200_BLEND_GL_ONE_MINUS_SRC_ALPHA &&
                     bb_w > 4 && bb_h > 4) {
                     post_window_done = true;
-                    qemu_log("[DRAW_PIXEL_AUDIT] === POST-DRAW window ===\n");
+                    gpu_dlog("[DRAW_PIXEL_AUDIT] === POST-DRAW window ===\n");
                     metal_draw_pixel_audit_after(vram_ptr, vram_size,
                         color_offset, color_pitch_pixels,
                         bb_x, bb_y, bb_w, bb_h, draw_num);
@@ -5096,7 +5178,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                             }
                         }
                     }
-                    qemu_log("[PROBE_SURFACE] draw_id=%d target_off=0x%x "
+                    gpu_dlog("[PROBE_SURFACE] draw_id=%d target_off=0x%x "
                              "target_pitch=%u macro=%d "
                              "bbox=(%u,%u)-(%u,%u) "
                              "before_crc=0x%08x after_crc=0x%08x "
@@ -5111,7 +5193,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                              fm_x, fm_y, fm_after);
                 } else if (metal_exec_count <= 20 ||
                            metal_exec_count % 200 == 0) {
-                    qemu_log("[PROBE_SURFACE] draw_id=%d target_off=0x%x "
+                    gpu_dlog("[PROBE_SURFACE] draw_id=%d target_off=0x%x "
                              "target_pitch=%u macro=%d "
                              "bbox=(%u,%u)-(%u,%u) "
                              "before_crc=0x%08x after_crc=0x%08x "
@@ -5124,7 +5206,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             }
 
             if (verbose) {
-                qemu_log("[METAL_DRAW] %d: OK prim=%u nverts=%u nop=%d "
+                gpu_dlog("[METAL_DRAW] %d: OK prim=%u nverts=%u nop=%d "
                          "textured=%d bbox=(%u,%u %ux%u) "
                          "off=0x%x pitch=%u micro=%d macro=%d\n",
                          draw_num, cmd->prim_type, num_verts, nop_blend,
@@ -5137,7 +5219,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             if (metal_exec_count == 10 || metal_exec_count == 50 ||
                 metal_exec_count == 100 || metal_exec_count == 500 ||
                 metal_exec_count % 1000 == 0) {
-                qemu_log("[DRAW_SUMMARY] total_metal_exec=%d nop=%d real=%d\n",
+                gpu_dlog("[DRAW_SUMMARY] total_metal_exec=%d nop=%d real=%d\n",
                          metal_exec_count, metal_nop_count, metal_real_count);
             }
         } /* end draw execution */
@@ -5156,7 +5238,9 @@ static void metal_mode_change(void *opaque, const PPCMacGPUScanout *new_mode)
 
     /* Invalidate render target so it gets recreated at new size */
     @autoreleasepool {
+        [st->renderTarget release];
         st->renderTarget = nil;
+        [st->outputBuffer release];
         st->outputBuffer = nil;
         st->rt_width = 0;
         st->rt_height = 0;
@@ -5226,7 +5310,7 @@ static void tile_formula_parity_test(void)
                         first_mm_mc = mc_off;
                     }
                     if (mismatches <= 5) {
-                        fprintf(stderr,
+                        gpu_diag_printf(
                             "[TILE_PARITY] pitch_px=%u x=%u y=%u "
                             "metal_off=0x%llx mc_off=0x%llx match=no\n",
                             pitch_px, x, y,
@@ -5238,7 +5322,7 @@ static void tile_formula_parity_test(void)
         }
     }
 
-    fprintf(stderr,
+    gpu_diag_printf(
         "[TILE_PARITY_SUMMARY] tested_cases=%d mismatches=%d "
         "first_mismatch=%s all_match=%s "
         "note=%s\n",
@@ -5250,7 +5334,7 @@ static void tile_formula_parity_test(void)
             : "MISMATCH_FOUND_formulas_disagree");
 
     if (mismatches > 0) {
-        fprintf(stderr,
+        gpu_diag_printf(
             "[TILE_PARITY] FIRST_MISMATCH: pitch_px=%u x=%u y=%u "
             "metal_off=0x%llx mc_off=0x%llx\n",
             first_mm_pitch, first_mm_x, first_mm_y,
@@ -5699,7 +5783,7 @@ static bool r200_zcheck_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        on = getenv("PPCGPU_ZCHECK") != NULL;
+        on = PPCMAC_SW(ZCHECK) != NULL;
     }
     return on;
 }
@@ -5951,6 +6035,7 @@ static uint64_t g_r200_view_clock;
 static id<MTLCommandBuffer> g_r200_cb;
 static id<MTLCommandBuffer> g_r200_inflight;   /* newest committed, unwaited */
 static id<MTLRenderCommandEncoder> g_r200_enc;
+static uint64_t g_r200_enc_serial;    /* changes with every pass begun or ended */
 static id<MTLFence> g_r200_split_fence;
 static bool g_r200_fence_pending;
 static R200TexKey g_r200_enc_key;
@@ -5996,7 +6081,7 @@ static int g_r200_nwritten;
  * one completes (fences between render passes, a shared event between
  * command buffers).  The written ranges stay for the CPU-side checks;
  * conflicts only look at the current batch's (epoch).
- * PPCGPU_SPLIT=0 goes back to waiting.
+ * PPCMAC_SPLIT=0 goes back to waiting.
  */
 static uint32_t g_r200_epoch;
 static id<MTLSharedEvent> g_r200_event;
@@ -6015,7 +6100,7 @@ static bool r200_split_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("PPCGPU_SPLIT");
+        const char *e = PPCMAC_SW(SPLIT);
         on = !(e && e[0] == '0');
     }
     return on;
@@ -6353,6 +6438,11 @@ static id<MTLTexture> r200_view(PPCMacGPUMetalState *st, R200TexKey k,
         }
     }
 
+    /* Metal stops the process for a size of zero or past its limit */
+    if (!k.width || !k.height || k.width > 16384 || k.height > 16384) {
+        return nil;
+    }
+
     uint32_t width = k.width;
     if (!r200_view_fits(pf, k.pitch, &width, render_target)) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -6417,12 +6507,14 @@ static void r200_end_encoder(void)
         [g_r200_enc endEncoding];
         [g_r200_enc release];
         g_r200_enc = nil;
+        g_r200_enc_serial++;
     }
     g_r200_enc_depth_off = ~0u;
 }
 
 static bool r200_begin_encoder(MTLRenderPassDescriptor *rp)
 {
+    g_r200_enc_serial++;
     g_r200_enc = [[g_r200_cb renderCommandEncoderWithDescriptor:rp] retain];
     if (!g_r200_enc) {
         /* A message to nil would silently discard the pending dependency. */
@@ -6471,7 +6563,10 @@ static uint32_t r200_commit(void (*done)(void *, uint32_t), void *arg)
 static uint32_t metal_submit_r200(void *opaque,
                                   void (*done)(void *, uint32_t), void *arg)
 {
-    return r200_commit(done, arg);
+    /* called on vCPU threads, which have no pool of their own */
+    @autoreleasepool {
+        return r200_commit(done, arg);
+    }
 }
 
 static bool metal_flush_r200(void *opaque)
@@ -6480,10 +6575,13 @@ static bool metal_flush_r200(void *opaque)
         return false;
     }
     int64_t t0 = g_get_monotonic_time();
-    r200_commit(NULL, NULL);
-    [g_r200_inflight waitUntilCompleted];
-    if (g_r200_inflight.status == MTLCommandBufferStatusError) {
-        r200_metal_warn(32, "command buffer failed", 0, 0);
+    @autoreleasepool {
+        r200_commit(NULL, NULL);
+        /* also returns only after the completion handlers have run */
+        [g_r200_inflight waitUntilCompleted];
+        if (g_r200_inflight.status == MTLCommandBufferStatusError) {
+            r200_metal_warn(32, "command buffer failed", 0, 0);
+        }
     }
     [g_r200_inflight release];
     g_r200_inflight = nil;
@@ -6515,7 +6613,7 @@ static bool metal_flush_r200(void *opaque)
  * starts on the GPU only after this one completes, so its draws may
  * overwrite what this one sampled or read what it rendered. Ordered via a
  * fence within the still-open command buffer (see above), not a new one.
- * PPCGPU_SPLIT=0 waits instead.
+ * PPCMAC_SPLIT=0 waits instead.
  */
 static void r200_split(PPCMacGPUMetalState *st)
 {
@@ -6562,6 +6660,7 @@ static void metal_fill_notify_r200(void *opaque, uint32_t offset, uint32_t pitch
                 [g_r200_enc endEncoding];
                 [g_r200_enc release];
                 g_r200_enc = nil;
+                g_r200_enc_serial++;
             }
             g_r200_enc_depth_off = ~0u;
             MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -6595,7 +6694,7 @@ static void metal_fill_notify_r200(void *opaque, uint32_t offset, uint32_t pitch
         }
         static int logged;
         if (logged++ < 5) {
-            qemu_log("ppc-mac-gpu r200: depth clear at 0x%x (%u,%u %ux%u) "
+            gpu_dlog("ppc-mac-gpu r200: depth clear at 0x%x (%u,%u %ux%u) "
                      "z=%.3f stencil=%u\n", offset, x, y, w, h, z, sten);
         }
         return;
@@ -6610,7 +6709,11 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         return -1;
     }
     id<MTLDevice> dev = st->vramBuffer.device;
-    if (!r200_metal_setup(dev)) {
+    bool ready;
+    @autoreleasepool {
+        ready = r200_metal_setup(dev);
+    }
+    if (!ready) {
         return -1;
     }
     /* 16-bit colour targets (3/4/15) are handled below with an R16Uint
@@ -6750,7 +6853,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                         }
                     }
                 }
-                if (getenv("POWEREMU_TEX_TRACE")) {
+                if (PPCMAC_SW(TEX_TRACE)) {
                     static uint64_t last_kind;
                     static int yuv_drawn;
                     uint64_t kind = ((uint64_t)tu->format << 40) | ((uint64_t)tu->swap << 36)
@@ -6858,7 +6961,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 u.texfilt[t][0] = tu->filter;
                 static int dxt_logged;
                 if (dxt_logged++ < 3 ||
-                    (getenv("POWEREMU_TEX_TRACE") && dxt_logged < 12)) {
+                    (PPCMAC_SW(TEX_TRACE) && dxt_logged < 12)) {
                     fprintf(stderr, "ppc-mac-gpu dxt: DXT%u %ux%u pitch %u at 0x%x%s\n",
                             tu->format == 12 ? 1 : tu->format == 14 ? 3 : 5,
                             tu->width, tu->height, row, tu->offset,
@@ -7036,7 +7139,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             u.zinfo[2] = pkt->stencil_refmask;
             static int zdebug = -1;
             if (zdebug < 0) {
-                zdebug = getenv("PPCGPU_ZDEBUG") != NULL;
+                zdebug = PPCMAC_SW(ZDEBUG) != NULL;
             }
             u.zinfo[3] = zdebug ? 0x5a5a : 0;
         }
@@ -7072,9 +7175,12 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             }
             id<MTLBuffer> one = [dev newBufferWithBytes:tmp length:vbytes
                                                 options:MTLResourceStorageModeShared];
+            g_free(tmp);
+            if (!one) {
+                return -1;
+            }
             [enc setVertexBuffer:one offset:0 atIndex:0];
             [one release];
-            g_free(tmp);
         }
         [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
@@ -7114,7 +7220,7 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
     }
 
     if (g_r200_stat_draws % 2000 == 0) {
-        qemu_log("ppc-mac-gpu r200: %llu draws, %llu passes, %llu flushes "
+        gpu_dlog("ppc-mac-gpu r200: %llu draws, %llu passes, %llu flushes "
                  "(%llu hazard), avg flush %llu us, views %llu hit/%llu new\n",
                  (unsigned long long)g_r200_stat_draws,
                  (unsigned long long)g_r200_stat_passes,
@@ -7187,6 +7293,69 @@ static void r300_metal_warn(uint32_t bit, const char *msg)
 }
 
 /*
+ * A guest can make shaders without end.  A full table is emptied; a pass
+ * being encoded keeps its own hold on the pipeline it uses.
+ */
+#define R300_PIPES_MAX 4096
+
+/* Call with g_r300_pipes_lock held. */
+static void r300_pipes_flush(void)
+{
+    GHashTableIter it;
+    gpointer chain;
+
+    g_hash_table_iter_init(&it, g_r300_pipes);
+    while (g_hash_table_iter_next(&it, NULL, &chain)) {
+        for (R300Pipe *e = chain, *next; e; e = next) {
+            next = e->next;
+            [e->pipe release];
+            g_free(e);
+        }
+    }
+    g_hash_table_remove_all(g_r300_pipes);
+    g_r300_npipes = 0;
+}
+
+/*
+ * Remember what came of a key: the pipeline, or nil for a shader that will
+ * not compile, so that it is not tried again on every draw.
+ */
+static id<MTLRenderPipelineState> r300_pipeline_keep(uint64_t h,
+    uint32_t msl_id, uint32_t vs_id, const MTLPixelFormat *cfmt,
+    uint32_t ncb, MTLPixelFormat zfmt, id<MTLRenderPipelineState> p)
+{
+    pthread_mutex_lock(&g_r300_pipes_lock);
+    /* Someone else may have compiled and inserted this exact key while we
+     * were compiling ours (the BQL, dropped above, was never what
+     * serialised this). Keep theirs and release our redundant pipeline. */
+    for (R300Pipe *w = g_hash_table_lookup(g_r300_pipes, &h); w; w = w->next) {
+        if (w->msl_id == msl_id && w->vs_id == vs_id && w->ncb == ncb && w->zfmt == zfmt &&
+            ncb <= 4 && !memcmp(w->cfmt, cfmt, ncb * sizeof(*cfmt))) {
+            pthread_mutex_unlock(&g_r300_pipes_lock);
+            [p release];
+            return w->pipe;
+        }
+    }
+    if (g_r300_npipes >= R300_PIPES_MAX) {
+        r300_pipes_flush();
+    }
+    R300Pipe *e = g_new0(R300Pipe, 1);
+    e->msl_id = msl_id;
+    e->vs_id = vs_id;
+    memcpy(e->cfmt, cfmt, MIN(ncb, 4u) * sizeof(*cfmt));
+    e->ncb = ncb;
+    e->zfmt = zfmt;
+    e->pipe = p;                        /* the table owns the reference */
+    e->next = g_hash_table_lookup(g_r300_pipes, &h);      /* a fresh head */
+    g_hash_table_replace(g_r300_pipes, g_memdup2(&h, sizeof(h)), e);
+    if (++g_r300_npipes % 16 == 1 && r200_diag_on()) {
+        qemu_log("ppc-mac-gpu r300: %u fragment pipelines\n", g_r300_npipes);
+    }
+    pthread_mutex_unlock(&g_r300_pipes_lock);
+    return p;
+}
+
+/*
  * cfmt[0..ncb-1]: the colour buffers' formats; zfmt MTLPixelFormatInvalid
  * for a colour-only pass (r300_fs), else the format of the depth/stencil
  * buffer bound as colour attachment ncb (r300_fs_z).
@@ -7247,7 +7416,7 @@ static id<MTLRenderPipelineState> r300_pipeline(id<MTLDevice> dev,
         bql_lock();
         qemu_log("ppc-mac-gpu r300: shader compile failed: %s\n%s\n",
                  err.localizedDescription.UTF8String, msl);
-        return nil;
+        return r300_pipeline_keep(h, msl_id, vs_id, cfmt, ncb, zfmt, nil);
     }
     MTLRenderPipelineDescriptor *pd = [[MTLRenderPipelineDescriptor alloc] init];
     /* Compile vertex functions separately so safe math does not change
@@ -7261,7 +7430,7 @@ static id<MTLRenderPipelineState> r300_pipeline(id<MTLDevice> dev,
         bql_lock();
         qemu_log("ppc-mac-gpu r300: vertex compile failed: %s\n%s\n",
                  err.localizedDescription.UTF8String, vs_msl);
-        return nil;
+        return r300_pipeline_keep(h, msl_id, vs_id, cfmt, ncb, zfmt, nil);
     }
     pd.vertexFunction = [[vlib newFunctionWithName:@"r300_vs"] autorelease];
     pd.fragmentFunction = [[lib newFunctionWithName:
@@ -7290,35 +7459,8 @@ static id<MTLRenderPipelineState> r300_pipeline(id<MTLDevice> dev,
     if (!p) {
         qemu_log("ppc-mac-gpu r300: pipeline failed: %s\n",
                  err.localizedDescription.UTF8String);
-        return nil;
     }
-
-    pthread_mutex_lock(&g_r300_pipes_lock);
-    /* Someone else may have compiled and inserted this exact key while we
-     * were compiling ours (the BQL, dropped above, was never what
-     * serialised this). Keep theirs and release our redundant pipeline. */
-    for (R300Pipe *w = g_hash_table_lookup(g_r300_pipes, &h); w; w = w->next) {
-        if (w->msl_id == msl_id && w->vs_id == vs_id && w->ncb == ncb && w->zfmt == zfmt &&
-            ncb <= 4 && !memcmp(w->cfmt, cfmt, ncb * sizeof(*cfmt))) {
-            pthread_mutex_unlock(&g_r300_pipes_lock);
-            [p release];
-            return w->pipe;
-        }
-    }
-    R300Pipe *e = g_new0(R300Pipe, 1);
-    e->msl_id = msl_id;
-    e->vs_id = vs_id;
-    memcpy(e->cfmt, cfmt, MIN(ncb, 4u) * sizeof(*cfmt));
-    e->ncb = ncb;
-    e->zfmt = zfmt;
-    e->pipe = p;                        /* the table owns the reference */
-    e->next = g_hash_table_lookup(g_r300_pipes, &h);      /* a fresh head */
-    g_hash_table_replace(g_r300_pipes, g_memdup2(&h, sizeof(h)), e);
-    if (++g_r300_npipes % 16 == 1 && r200_diag_on()) {
-        qemu_log("ppc-mac-gpu r300: %u fragment pipelines\n", g_r300_npipes);
-    }
-    pthread_mutex_unlock(&g_r300_pipes_lock);
-    return p;
+    return r300_pipeline_keep(h, msl_id, vs_id, cfmt, ncb, zfmt, p);
 }
 
 /* ZB_ZPASS counter, bound at fragment buffer 1 of every R300 draw. */
@@ -7603,16 +7745,6 @@ static uint8_t *r300_level_bytes(const R300TexDesc *td, const uint8_t *src,
     }
 }
 
-/* Shares the ordered stream with DRAW/TEX/PIX records. No cache changes. */
-static void r300_lightlog_cache(const R300TexDesc *td, const char *decision)
-{
-    FILE *f = r300_lightlog();
-    if (f) {
-        fprintf(f, "CACHE addr=%08x gen=%u now=%u decision=%s\n",
-                td->gpu_addr, td->write_gen, td->gen_now, decision);
-    }
-}
-
 static id<MTLTexture> r300_texture_full(PPCMacGPUMetalState *st, id<MTLDevice> dev,
                                         uint8_t *vram_ptr, const R300TexDesc *td)
 {
@@ -7641,7 +7773,6 @@ static id<MTLTexture> r300_texture_full(PPCMacGPUMetalState *st, id<MTLDevice> d
      * checked at this write generation and never looked at again.
      */
     if (!td->host_data && metal_range_busy_r200(st, lo, hi, false)) {
-        r300_lightlog_cache(td, "wait-gpu-writer");
         g_r300_stat_tex_hazard_full++;
         metal_flush_r200(st);
     }
@@ -7675,7 +7806,6 @@ static id<MTLTexture> r300_texture_full(PPCMacGPUMetalState *st, id<MTLDevice> d
     if (hit >= 0) {
         if (known && g_r300_tcache[hit].gen >= td->write_gen) {
             g_r300_tcache[hit].used = ++g_r300_tcache_clock;
-            r300_lightlog_cache(td, "hit-generation");
             return g_r300_tcache[hit].tex;
         }
 
@@ -7732,7 +7862,6 @@ static id<MTLTexture> r300_texture_full(PPCMacGPUMetalState *st, id<MTLDevice> d
             if (all_unchanged) {
                 g_r300_tcache[hit].gen = td->write_gen;
                 g_r300_tcache[hit].used = ++g_r300_tcache_clock;
-                r300_lightlog_cache(td, "hit-page-hashes");
                 return g_r300_tcache[hit].tex;
             }
             lru = hit;               /* same texture, new texels */
@@ -7743,7 +7872,6 @@ static id<MTLTexture> r300_texture_full(PPCMacGPUMetalState *st, id<MTLDevice> d
             if (g_r300_tcache[hit].hash == hash) {
                 g_r300_tcache[hit].gen = td->write_gen;
                 g_r300_tcache[hit].used = ++g_r300_tcache_clock;
-                r300_lightlog_cache(td, "hit-chain-hash");
                 return g_r300_tcache[hit].tex;
             }
             lru = hit;                /* same texture, new texels */
@@ -7758,7 +7886,6 @@ static id<MTLTexture> r300_texture_full(PPCMacGPUMetalState *st, id<MTLDevice> d
      * out of many (the per-page recheck above only narrows re-HASHING,
      * never re-uploading) -- ticket step 2's suspected "whole-texture
      * re-upload instead of the sub-rect". */
-    r300_lightlog_cache(td, hit >= 0 ? "reupload-changed" : "upload-miss");
     g_r300_stat_tex_full_upload++;
     g_r300_stat_tex_full_upload_bytes += td->size_bytes;
 
@@ -8119,32 +8246,6 @@ static int metal_draw_r300(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             }
             uint32_t rowel = u.tex_info[t][1];
             id<MTLTexture> x = r300_texture(st, dev, vram_ptr, vram_size, td, &rowel);
-            FILE *lf = r300_lightlog();
-            if (lf) {
-                const char *path = raw ? "raw" :
-                    td->levels > 1 || td->dim != R300_TEXDIM_2D ||
-                    td->kind == R300_TEXK_CONVERT16 ||
-                    td->kind >= R300_TEXK_DXT1 ? "full-cache" :
-                    td->host_data ? "gart-upload" : "vram-view";
-                bool valid = td->host_data ||
-                    (uint64_t)td->gpu_addr + td->size_bytes <= vram_size;
-                bool busy = valid && !td->host_data &&
-                    metal_range_busy_r200(st, td->gpu_addr,
-                        (uint64_t)td->gpu_addr + td->size_bytes, false);
-                fprintf(lf, "BIND D%llu t%d addr=%08x path=%s ok=%u "
-                        "metal_format=%lu rowel=%u gpu_busy=%u\n",
-                        (unsigned long long)pkt->diag_draw, t, td->gpu_addr,
-                        path, x != nil, (unsigned long)(x ? x.pixelFormat : 0),
-                        rowel, busy);
-                if (valid && !busy) {
-                    r300_lightlog_texels(pkt, t, td->host_data ?
-                                        td->host_data : vram_ptr + td->gpu_addr);
-                } else {
-                    fprintf(lf, "TEXELS D%llu t%d skipped=%s\n",
-                            (unsigned long long)pkt->diag_draw, t,
-                            busy ? "gpu-busy" : "out-of-range");
-                }
-            }
             if (!x) {
                 u.tex_info[t][0] = 0;
                 continue;
@@ -8267,11 +8368,20 @@ static int metal_draw_r300(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         if (ncb != MAX(pkt->num_cb, 1u)) {
             return -1;                  /* the MSL declares targets we cannot bind */
         }
+        uint64_t serial = g_r200_enc_serial;
         id<MTLRenderPipelineState> pipe = r300_pipeline(dev, pkt->msl, pkt->msl_id,
                                                      pkt->vs_msl, pkt->vs_id, cpf, ncb,
                                                     pass_zpf);
         if (!pipe) {
             return -1;
+        }
+        if (serial != g_r200_enc_serial) {
+            /*
+             * The lock was let go to compile and our pass was ended
+             * meanwhile.  Start over: the pipeline is now at hand, so
+             * nothing lets go the second time.
+             */
+            return metal_draw_r300(opaque, vram_ptr, vram_size, pkt);
         }
         id<MTLRenderCommandEncoder> enc = g_r200_enc;
         [enc setRenderPipelineState:pipe];
@@ -8364,7 +8474,7 @@ static int metal_draw_r300(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
     }
 
     if (g_r200_stat_draws % 2000 == 0) {
-        qemu_log("ppc-mac-gpu r300: %llu draws, %llu passes, %llu flushes "
+        gpu_dlog("ppc-mac-gpu r300: %llu draws, %llu passes, %llu flushes "
                  "(%llu batch-conflict [%llu depth/%llu colour/%llu tex], "
                  "%llu tex-hazard-full, "
                  "%llu tex-hazard-raw), avg flush %llu us, views %llu hit/%llu new, "

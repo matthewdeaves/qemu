@@ -27,6 +27,7 @@
 #include "mmu-hash64.h"
 #include "helper_regs.h"
 #include "system/tcg.h"
+#include "fastfp.h"
 
 target_ulong cpu_read_xer(const CPUPPCState *env)
 {
@@ -240,6 +241,31 @@ static inline void fpscr_set_rounding_mode(CPUPPCState *env)
     set_float_rounding_mode(rnd_type, &env->fp_status);
 }
 
+target_ulong ppc_fpscr_value(const CPUPPCState *env)
+{
+    uint32_t op = env->ff_pending;
+    bool inexact = false;
+    uint64_t r;
+
+    if (!op) {
+        return env->fpscr;
+    }
+    op--;
+    if (op < PPC_FF_MADD) {
+        ppc_fastfp_ab(op, env->ff_a, env->ff_b, &r, &inexact);
+    } else {
+        ppc_fastfp_acb(op, env->ff_a, env->ff_c, env->ff_b, &r, &inexact);
+    }
+    return (env->fpscr & ~(target_ulong)FP_FI) | (inexact ? FP_FI : 0);
+}
+
+target_ulong ppc_fpscr_sync(CPUPPCState *env)
+{
+    env->fpscr = ppc_fpscr_value(env);
+    env->ff_pending = 0;
+    return env->fpscr;
+}
+
 void ppc_store_fpscr(CPUPPCState *env, target_ulong val)
 {
     val &= FPSCR_MTFS_MASK;
@@ -250,6 +276,7 @@ void ppc_store_fpscr(CPUPPCState *env, target_ulong val)
         val |= FP_FEX;
     }
     env->fpscr = val;
+    env->ff_pending = 0;
     set_float_rebias_overflow(FP_OE & env->fpscr, &env->fp_status);
     set_float_rebias_underflow(FP_UE & env->fpscr, &env->fp_status);
     if (tcg_enabled()) {

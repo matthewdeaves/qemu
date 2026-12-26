@@ -25,6 +25,8 @@
 #include "qemu/osdep.h"
 #include "qemu/audio.h"
 #include "qemu/error-report.h"
+#include "qapi/error.h"
+#include "migration/vmstate.h"
 #include "hw/core/irq.h"
 #include "hw/audio/screamer.h"
 #include "hw/core/qdev-properties.h"
@@ -34,6 +36,7 @@
 #include "qemu/cutils.h"
 #include "qemu/log.h"
 #include "qemu/typedefs.h"
+#include "screamer_ring.h"
 
 /* debug screamer */
 //#define DEBUG_SCREAMER
@@ -88,12 +91,12 @@ static struct {
     int zr;
 } sdbg;
 
-static int sdbg_on = -1;                /* SCREAMER_DEBUG=1: per-second stats */
+static int sdbg_on = -1;                /* PPCMAC_SCREAMER_DEBUG=1: per-second stats */
 
 static void sdbg_tick(ScreamerState *s)
 {
     if (sdbg_on < 0) {
-        sdbg_on = getenv("SCREAMER_DEBUG") != NULL;
+        sdbg_on = getenv("PPCMAC_SCREAMER_DEBUG") != NULL;
     }
     if (!sdbg_on) {
         return;
@@ -116,23 +119,35 @@ static void sdbg_tick(ScreamerState *s)
     }
 }
 
+static void screamer_dma_read(void *opaque, uint64_t addr, void *dst,
+                              size_t len)
+{
+    dma_memory_read(&address_space_memory, addr, dst, len,
+                    MEMTXATTRS_UNSPECIFIED);
+}
+
 /* Move up to max frames of the current TX descriptor into the ring. */
 static int pmac_screamer_tx_transfer(ScreamerState *s, int max)
 {
-    DBDMA_io *io = &s->io;
+    DBDMA_io *io = s->tx;
     int samples;
 
-    samples = MIN(io->len >> s->shift, s->samples - (s->wpos - s->rpos));
-    samples = MIN(samples, max);
-    for (int done = 0; done < samples;) {
-        int at = (s->wpos + done) % s->samples;
-        int n = MIN(samples - done, s->samples - at);
-        dma_memory_read(&address_space_memory, io->addr + (done << s->shift),
-                        &s->mixbuf[at << s->shift], n << s->shift,
-                        MEMTXATTRS_UNSPECIFIED);
-        done += n;
+    /*
+     * A tail shorter than a frame can never be played.  Finish the command,
+     * or the pacing loop comes back to it for ever.  It counts as one frame
+     * so that a ring of nothing but such commands is paced like any other.
+     */
+    if (io->len < (1 << s->shift)) {
+        io->addr += io->len;
+        io->len = 0;
+        s->tx = NULL;
+        io->dma_end(io);
+        return 1;
     }
 
+    samples = screamer_ring_fill(s->mixbuf, s->samples, s->shift,
+                                 s->wpos, s->rpos, io->addr, io->len, max,
+                                 screamer_dma_read, NULL);
     SCREAMER_DPRINTF("DMA actually transferred 0x%x, wpos is %d\n", samples << s->shift, s->wpos);
     s->regs[FRAME_CNT_REG] += samples;   /* frames "played": DMA-paced time */
     sdbg.pulled += samples;
@@ -156,6 +171,7 @@ static int pmac_screamer_tx_transfer(ScreamerState *s, int max)
     /* Continue DBDMA if we have completed the transfer, otherwise defer */
     if (io->len == 0 && samples) {
         SCREAMER_DPRINTF("-> End of transfer\n");
+        s->tx = NULL;                   /* dma_end may start the next */
         io->dma_end(io);
     }
     return samples;
@@ -191,7 +207,7 @@ static void screamer_pace_cb(void *opaque)
     timer_mod(s->pace_timer, now + SCREAMER_PACE_NS);
 
     int moved = 0;
-    while (due > 0 && s->io.len) {
+    while (due > 0 && s->tx) {
         int n = pmac_screamer_tx_transfer(s, due);
         if (n == 0) {
             if (s->voice) {
@@ -230,7 +246,7 @@ static void pmac_screamer_tx(DBDMA_io *io)
     SCREAMER_DPRINTF("DMA TX transfer: addr %" HWADDR_PRIx
                      " len: %x\n", io->addr, io->len);
 
-    memcpy(&s->io, io, sizeof(DBDMA_io));
+    s->tx = io;
     s->pace_idle = 0;
     if (!timer_pending(s->pace_timer)) {
         s->pace_last = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -239,38 +255,18 @@ static void pmac_screamer_tx(DBDMA_io *io)
     }
 }
 
+/*
+ * The channel is being stopped or flushed.  Let go of the descriptor, so that
+ * nothing completes it later; a channel that is still running fetches it
+ * again.
+ */
 static void pmac_screamer_tx_flush(DBDMA_io *io)
 {
-    DBDMA_channel *ch = io->channel;
-    dbdma_cmd *current = &ch->current;
-    uint16_t cmd;
+    ScreamerState *s = io->opaque;
 
     SCREAMER_DPRINTF("DMA TX flush!\n");
-#if 0
-    cmd = le16_to_cpu(current->command) & COMMAND_MASK;
-    if (cmd == OUTPUT_MORE || cmd == OUTPUT_LAST ||
-        cmd == INPUT_MORE || cmd == INPUT_LAST) {
-        current->xfer_status = cpu_to_le16(ch->regs[DBDMA_STATUS]);
-        current->res_count = cpu_to_le16(io->len);
-
-        dma_memory_write(&address_space_memory, ch->regs[DBDMA_CMDPTR_LO],
-                         &ch->current, sizeof(dbdma_cmd),
-                         MEMTXATTRS_UNSPECIFIED);
-    }
-#endif
-
-    ch->io.processing = false;
-
-    cmd = le16_to_cpu(current->command) & COMMAND_MASK;
-    if (cmd == INPUT_MORE || cmd == INPUT_LAST) {
-        current->xfer_status = cpu_to_le16(ch->regs[DBDMA_STATUS]);
-        current->res_count = cpu_to_le16(io->len);
-
-            dma_memory_write(&address_space_memory, ch->regs[DBDMA_CMDPTR_LO],
-                         &ch->current, sizeof(dbdma_cmd),
-                         MEMTXATTRS_UNSPECIFIED);
-    }
-
+    s->tx = NULL;
+    io->processing = false;
 }
 
 static void pmac_screamer_rx(DBDMA_io *io)
@@ -309,7 +305,7 @@ static void pmac_screamer_rx_flush(DBDMA_io *io)
 
 void macio_screamer_register_dma(ScreamerState *s, void *dbdma, int txchannel, int rxchannel)
 {
-    s->dbdma = dbdma;
+    s->tx_io = &((DBDMAState *)dbdma)->channels[txchannel].io;
     DBDMA_register_channel(dbdma, txchannel, s->dma_tx_irq,
                            pmac_screamer_tx, pmac_screamer_tx_flush, s);
     DBDMA_register_channel(dbdma, rxchannel, s->dma_rx_irq,
@@ -334,7 +330,9 @@ static void screamerspk_callback(void *opaque, int free_b)
         return;
     }
     if (!s->primed) {
-        if (s->wpos - s->rpos < s->rate * SCREAMER_PRIME_MS / 1000) {
+        /* a ring smaller than the jitter buffer must still start */
+        if (s->wpos - s->rpos < MIN(s->rate * SCREAMER_PRIME_MS / 1000,
+                                    s->samples / 2)) {
             return;
         }
         s->primed = true;
@@ -366,6 +364,8 @@ static void screamerspk_callback(void *opaque, int free_b)
 
 }
 
+static void screamer_update_volume(ScreamerState *s);
+
 static void screamer_update_settings(ScreamerState *s)
 {
     struct audsettings as = { s->rate, 2, AUDIO_FORMAT_S16,
@@ -381,12 +381,15 @@ static void screamer_update_settings(ScreamerState *s)
      */
     s->shift = 2;
     if (!s->mixbuf) {
-        /* SCREAMER_RING=<frames> overrides the default (for tuning) */
-        const char *e = getenv("SCREAMER_RING");
+        /* PPCMAC_SCREAMER_RING=<frames> overrides the default (for tuning) */
+        const char *e = getenv("PPCMAC_SCREAMER_RING");
         s->samples = e ? MAX(atoi(e), 256) : SCREAMER_RING_FRAMES;
         s->mixbuf = g_malloc0(s->samples << s->shift);
     }
 
+    if (!s->audio_be) {
+        return;                             /* silent: see realize */
+    }
     s->voice = audio_be_open_out(s->audio_be, s->voice, s_spk, s, screamerspk_callback, &as);
     if (!s->voice) {
         warn_report("screamer: could not open the audio voice");
@@ -394,6 +397,7 @@ static void screamer_update_settings(ScreamerState *s)
     }
 
     audio_be_set_active_out(s->audio_be, s->voice, true);
+    screamer_update_volume(s);      /* a new voice starts at full volume */
 }
 
 static void screamer_update_volume(ScreamerState *s)
@@ -405,6 +409,9 @@ static void screamer_update_volume(ScreamerState *s)
     SCREAMER_DPRINTF("setting mute: %d, attenuation L: %d R: %d\n",
                      muted, att_left, att_right);
 
+    if (!s->voice) {
+        return;
+    }
     audio_be_set_volume_out_lr(s->audio_be, s->voice, muted, (0xf - att_left) << 4,
                        (0xf - att_right) << 4);
 }
@@ -412,27 +419,81 @@ static void screamer_update_volume(ScreamerState *s)
 static void screamer_reset(DeviceState *dev)
 {
     ScreamerState *s = SCREAMER(dev);
-    
+
+    if (s->tx) {
+        s->tx->processing = false;          /* the channel may be used again */
+        s->tx = NULL;
+    }
+    timer_del(s->pace_timer);
+    s->pace_last = s->pace_frac = s->pace_idle = 0;
+    s->primed = false;
+
     memset(s->regs, 0, sizeof(s->regs));
     memset(s->codec_ctrl_regs, 0, sizeof(s->codec_ctrl_regs));
-    memset(&s->io, 0, sizeof(DBDMA_io));
 
     s->rate = 44100;
-    screamer_update_settings(s);
-
-    s->bpos = 0;
     s->wpos = s->rpos = 0;
-    s->ppos = 0;
-
-    return;
+    screamer_update_settings(s);
 }
+
+static int screamer_pre_save(void *opaque)
+{
+    ScreamerState *s = opaque;
+
+    s->tx_busy = s->tx != NULL;
+    return 0;
+}
+
+static int screamer_post_load(void *opaque, int version_id)
+{
+    ScreamerState *s = opaque;
+
+    if (s->rate < 7350 || s->rate > 44100) {
+        error_report("screamer: corrupt snapshot: sample rate %u", s->rate);
+        return -1;
+    }
+    /* The descriptor itself came with the DBDMA channel. */
+    s->tx = s->tx_busy ? s->tx_io : NULL;
+    /* Queued samples were the old host's; play on from here. */
+    s->wpos = s->rpos = 0;
+    s->primed = false;
+    screamer_update_settings(s);
+    return 0;
+}
+
+static const VMStateDescription vmstate_screamer = {
+    .name = "screamer",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .pre_save = screamer_pre_save,
+    .post_load = screamer_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(regs, ScreamerState, 6),
+        VMSTATE_UINT32_ARRAY(codec_ctrl_regs, ScreamerState, 8),
+        VMSTATE_UINT32(rate, ScreamerState),
+        VMSTATE_BOOL(tx_busy, ScreamerState),
+        VMSTATE_INT64(pace_last, ScreamerState),
+        VMSTATE_INT64(pace_frac, ScreamerState),
+        VMSTATE_INT64(pace_idle, ScreamerState),
+        VMSTATE_TIMER_PTR(pace_timer, ScreamerState),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static void screamer_realizefn(DeviceState *dev, Error **errp)
 {
     ScreamerState *s = SCREAMER(dev);
 
-    if (!audio_be_check(&s->audio_be, errp)) {
-        return;
+    Error *no_audio = NULL;
+
+    /*
+     * The sound chip is part of every Mac machine here.  A command line with
+     * no audio backend (-nodefaults) must still start: it is merely silent.
+     */
+    if (!audio_be_check(&s->audio_be, &no_audio)) {
+        warn_report("screamer: no sound: %s", error_get_pretty(no_audio));
+        error_free(no_audio);
+        s->audio_be = NULL;
     }
 
     s->rate = 44100;
@@ -487,22 +548,16 @@ static void screamer_codec_write(ScreamerState *s, hwaddr addr, uint64_t val)
 
     //SCREAMER_DPRINTF("%s: addr " HWADDR_PRIx " val %" PRIx64 "\n", __func__, addr, val);
 
-    switch (addr) {
-    case 0x1:
+    if (addr == 0x1) {
         /* Clear recalibrate if set */
-        val = val & ~CODEC_CTRL1_RECALIBRATE;    
-
-        /* Update volume in case mute set */
-        screamer_update_volume(s);
-        break;
-
-    case 0x4:
-        /* Speaker attenuation */
-        screamer_update_volume(s);
-        break;
+        val = val & ~CODEC_CTRL1_RECALIBRATE;
     }
-    
     s->codec_ctrl_regs[addr] = val;
+
+    if (addr == 0x1 || addr == 0x4) {
+        /* mute, speaker attenuation */
+        screamer_update_volume(s);
+    }
 }
 
 static uint64_t screamer_read(void *opaque, hwaddr addr, unsigned size)
@@ -624,6 +679,7 @@ static void screamer_class_init(ObjectClass *oc, const void *data)
 
     dc->realize = screamer_realizefn;
     device_class_set_legacy_reset(dc, screamer_reset);
+    dc->vmsd = &vmstate_screamer;
     device_class_set_props(dc, screamer_properties);
 }
 

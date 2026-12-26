@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* A GL RGB lightmap's unused byte must not become its red component. */
 #include <assert.h>
 #include <stdio.h>
@@ -5,9 +6,11 @@
 
 int main(void)
 {
-    /* Little-endian host word for source bytes R,G,B,0. GPU component X
+    /*
+     * Little-endian host word for source bytes R,G,B,0. GPU component X
      * is R; CPU-aperture VRAM stores 0,B,G,R. Distinct channels detect
-     * every pair/halfword/dword permutation, not just an all-white case. */
+     * every pair/halfword/dword permutation, not just an all-white case.
+     */
     const uint32_t source = 0x00563412;
     assert(r300_upload_word(source, 4, 0) == 0x12345600);
     assert(r300_upload_word(source, 4, 1) == 0x34120056);

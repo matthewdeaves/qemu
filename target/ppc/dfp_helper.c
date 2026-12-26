@@ -206,6 +206,9 @@ static void dfp_set_FPSCR_flag(struct PPC_DFP *dfp, uint64_t flag,
                 uint64_t enabled)
 {
     dfp->env->fpscr |= (flag | FP_FX);
+    if (flag & FP_FI) {
+        dfp->env->ff_pending = 0;
+    }
     if (dfp->env->fpscr & enabled) {
         dfp->env->fpscr |= FP_FEX;
     }

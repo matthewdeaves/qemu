@@ -168,7 +168,6 @@ typedef struct R300ColorDesc {
 } R300ColorDesc;
 
 typedef struct R300DrawPacket {
-    uint64_t diag_draw;         /* correlation with R300State.draws */
     /* Colour buffer 0 */
     uint32_t rt_gpu_addr;
     uint32_t rt_pitch;          /* pixels */
@@ -235,7 +234,6 @@ typedef struct R300DrawPacket {
 #define R300_WARN_PRIM          (1u << 4)
 #define R300_WARN_RTFMT         (1u << 5)
 #define R300_WARN_VARYINGS      (1u << 6)
-#define R300_WARN_FLOW          (1u << 7)   /* PVS flow control ran away */
 
 /* Reads guest GPU memory (VRAM or GART) for vertex arrays and indices.
  * Returns false if the range is not mapped. */
@@ -251,6 +249,10 @@ typedef struct R300Indices {
 
 /* Decode a 3D_LOAD_VBPNTR (type-3 0x2F) body. */
 void r300_load_vbpntr(R300Arrays *arr, const uint32_t *d, uint32_t ndw);
+
+/* Vertex programs translated and kept; a full cache is emptied. */
+#define R300_VS_CACHE_MAX 2048
+unsigned r300_vs_cache_entries(void);
 
 /*
  * Build a draw from a 3D_DRAW_VBUF_2 (0x34), 3D_DRAW_IMMD_2 (0x35) or
@@ -343,11 +345,5 @@ uint32_t r300_assemble_prov(unsigned prim, uint32_t n, uint32_t *list,
                             uint32_t *cls, R300Prov *prov);
 
 void r300_draw_free(R300DrawPacket *pkt);
-
-/* Optional, uncapped R300_LIGHTLOG=<file> diagnostics. No renderer waits. */
-FILE *r300_lightlog(void);
-void r300_lightlog_draw(const R300State *st, const R300DrawPacket *pkt);
-void r300_lightlog_texels(const R300DrawPacket *pkt, unsigned unit,
-                          const uint8_t *bytes);
 
 #endif

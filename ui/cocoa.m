@@ -195,6 +195,10 @@ static void handleAnyDeviceErrors(Error * err)
     int mouseX;
     int mouseY;
     bool mouseOn;
+    /* The content size resizeWindow last gave the window, and whether the
+     * user has changed it since. */
+    NSSize givenSize;
+    BOOL userSized;
 }
 - (void) switchSurface:(pixman_image_t *)image;
 - (void) grabMouse;
@@ -293,7 +297,8 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 - (void) selectConsoleLocked:(unsigned int)index
 {
     QemuConsole *con = qemu_console_lookup_by_index(index);
-    if (!con) {
+    /* no kbd: a menu event after cocoa_display_cleanup() */
+    if (!con || !kbd) {
         return;
     }
 
@@ -510,26 +515,39 @@ static CGEventRef handleTapEvent(CGEventTapProxy proxy, CGEventType type, CGEven
 
         [[self window] setContentSize:NSMakeSize(width, height)];
         [[self window] center];
+        /* zoom-to-fit off: the window follows the guest again */
+        givenSize = [[self window] contentRectForFrameRect:[[self window] frame]].size;
+        userSized = NO;
     } else if ([[self window] styleMask] & NSWindowStyleMaskFullScreen) {
         [[self window] setContentSize:[self fixAspectRatio:[self screenSafeAreaSize]]];
         [[self window] center];
     } else {
         /*
-         * A new guest mode gets one guest pixel per point, the size it would
-         * have on a non-Retina display, shrunk to fit the visible screen.
-         * Keeping the current frame left a 1024x768 guest in the initial
-         * 640x480-point window. The user's own resizes stand until the guest
-         * changes mode again.
+         * Until the user sizes the window, a new guest mode gets one guest
+         * pixel per point, the size it would have on a non-Retina display.
+         * After that the guest's picture is fitted into the user's size.
+         * Either way it is shrunk to fit the visible screen.
          */
         NSWindow *win = [self window];
-        NSSize want = NSMakeSize(screen.width, screen.height);
+        NSSize now = [win contentRectForFrameRect:[win frame]].size;
         NSSize room = [win contentRectForFrameRect:[[win screen] visibleFrame]].size;
+        NSSize want = NSMakeSize(screen.width, screen.height);
 
-        if (want.width > room.width || want.height > room.height) {
+        if (givenSize.width && (fabs(now.width - givenSize.width) > 1 ||
+                                fabs(now.height - givenSize.height) > 1)) {
+            userSized = YES;
+        }
+        if (userSized) {
+            want = [self fixAspectRatio:now];
+        }
+        /* a window on no screen has no room to fit into: leave the size */
+        if (room.width > 0 && room.height > 0 &&
+            (want.width > room.width || want.height > room.height)) {
             want = [self fixAspectRatio:room];
         }
         [win setContentSize:want];
         [win center];
+        givenSize = [win contentRectForFrameRect:[win frame]].size;
     }
 }
 

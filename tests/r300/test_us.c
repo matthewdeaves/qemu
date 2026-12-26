@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Translate the Quartz Extreme fragment program captured from Tiger. */
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,6 +12,10 @@ int main(int argc, char **argv)
     R300FSDesc d;
     const char *err;
 
+    if (!f) {
+        perror("qe_state_draw1.txt");
+        return 1;
+    }
     r300_state_reset(&st);
     while (f && fscanf(f, "%x %x", &a, &v) == 2) {
         r300_state_write(&st, a, v);

@@ -352,6 +352,9 @@ static void output_layout(const R300State *st, Layout *l)
     }
     for (int t = 0; t < 8; t++) {
         unsigned n = (f1 >> (3 * t)) & 7;
+        if (n > 4) {
+            n = 4;              /* 5 to 7 are reserved: a vector has 4 */
+        }
         l->tex_n[t] = n;
         if (n) {
             l->tex_slot[t] = slot++;
@@ -714,7 +717,10 @@ static void set_textures(const R300State *st, R300DrawPacket *pkt)
         if (t->dim > R300_TEXDIM_CUBE) {
             t->dim = R300_TEXDIM_2D;
         }
-        t->depth = t->dim == R300_TEXDIM_3D ? 1u << ((f0 >> 22) & 0xF) : 1;
+        /* log2 of the depth; 2048, as wide and high, is all the card has */
+        uint32_t log_depth = (f0 >> 22) & 0xF;
+        t->depth = t->dim != R300_TEXDIM_3D ? 1 :
+                   1u << (log_depth < 11 ? log_depth : 11);
         {
             /* NUM_LEVELS counts the levels below the base, up to 1x1x1 */
             uint32_t big = t->width > t->height ? t->width : t->height, chain = 1;
@@ -954,13 +960,21 @@ typedef struct Build {
 
     R300Vertex *tri, *line;
     uint32_t ntri, nline, cap_tri, cap_line;
+    bool oom;                   /* a list could not grow */
 } Build;
 
+/* NULL, with the list as it was, when there is no memory. */
 static R300Vertex *push(R300Vertex **buf, uint32_t *n, uint32_t *cap, uint32_t k)
 {
     if (*n + k > *cap) {
-        *cap = (*n + k) * 2 + 16;
-        *buf = realloc(*buf, sizeof(R300Vertex) * *cap);
+        uint32_t want = (*n + k) * 2 + 16;
+        R300Vertex *p = realloc(*buf, sizeof(R300Vertex) * want);
+
+        if (!p) {
+            return NULL;
+        }
+        *buf = p;
+        *cap = want;
     }
     *n += k;
     return *buf + *n - k;
@@ -1061,6 +1075,10 @@ static void emit_point(Build *b, uint32_t i, const R300Prov *prov, bool back)
     float sc[4] = { s0, s1, s1, s0 };
     float tc[4] = { t1, t1, t0, t0 };
     R300Vertex *o = push(&b->tri, &b->ntri, &b->cap_tri, 6);
+    if (!o) {
+        b->oom = true;
+        return;
+    }
 
     for (int k = 0; k < 6; k++) {
         int c = corner[k];
@@ -1107,6 +1125,10 @@ static void emit_line(Build *b, uint32_t i0, uint32_t i1, const R300Prov *prov,
 
     if (b->line_hw <= 0.75f) {
         R300Vertex *o = push(&b->line, &b->nline, &b->cap_line, 2);
+        if (!o) {
+            b->oom = true;
+            return;
+        }
         emit_vertex(b, i0, prov, back, sp0, &o[0]);
         emit_vertex(b, i1, prov, back, sp1, &o[1]);
         return;
@@ -1131,6 +1153,10 @@ static void emit_line(Build *b, uint32_t i0, uint32_t i1, const R300Prov *prov,
     px_ndc(b, x1 - ox, y1 - oy, q[3].pos);
     static const int tri[6] = { 0, 1, 2, 0, 2, 3 };
     R300Vertex *o = push(&b->tri, &b->ntri, &b->cap_tri, 6);
+    if (!o) {
+        b->oom = true;
+        return;
+    }
     for (int k = 0; k < 6; k++) {
         o[k] = q[tri[k]];
     }
@@ -1177,6 +1203,10 @@ static void emit_tri(Build *b, const uint32_t *ix, const R300Prov *prov)
         }
     } else {
         R300Vertex *o = push(&b->tri, &b->ntri, &b->cap_tri, 3);
+        if (!o) {
+            b->oom = true;
+            return;
+        }
         for (int k = 0; k < 3; k++) {
             emit_vertex(b, ix[k], prov, back, NULL, &o[k]);
         }
@@ -1194,7 +1224,7 @@ static bool r300_draw_gpu_vs_enabled(const R300State *st)
 {
     static int cpu_vs = -1;
     if (cpu_vs < 0) {
-        cpu_vs = getenv("R300_CPU_VS") != NULL;
+        cpu_vs = getenv("PPCMAC_R300_CPU_VS") != NULL;
     }
     return st->gpu_vs && !cpu_vs;
 }
@@ -1222,6 +1252,27 @@ typedef struct GpuVs {
 #define GPU_VS_BUCKETS 1024
 static GpuVs *gpu_vs_cache[GPU_VS_BUCKETS];
 static uint32_t gpu_vs_next_id = 1;
+static unsigned gpu_vs_n;
+
+unsigned r300_vs_cache_entries(void)
+{
+    return gpu_vs_n;
+}
+
+static void gpu_vs_flush(void)
+{
+    for (unsigned i = 0; i < GPU_VS_BUCKETS; i++) {
+        while (gpu_vs_cache[i]) {
+            GpuVs *m = gpu_vs_cache[i];
+
+            gpu_vs_cache[i] = m->next;
+            free(m->msl);
+            free(m->key);
+            free(m);
+        }
+    }
+    gpu_vs_n = 0;
+}
 
 static void key_push(uint32_t *key, unsigned *n, uint32_t value)
 {
@@ -1415,8 +1466,13 @@ static const GpuVs *gpu_vs_get(const R300State *st, const R300PVSProgram *prog,
     }
     memcpy(key, key_buf, klen * sizeof(*key));
     *m = (GpuVs){ .msl = msl, .id = msl ? gpu_vs_next_id++ : 0,
-                  .in_used = in_used, .key = key, .klen = klen, .next = *bucket };
+                  .in_used = in_used, .key = key, .klen = klen };
+    if (gpu_vs_n >= R300_VS_CACHE_MAX) {
+        gpu_vs_flush();
+    }
+    m->next = *bucket;
     *bucket = m;
+    gpu_vs_n++;
     return msl ? m : NULL;
 }
 
@@ -1589,7 +1645,6 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
     float consts[256][4];
     Build b;
 
-    pkt->diag_draw = st->draws;
     prim = vf & 0xF;
 
     /* Colour buffer */
@@ -1644,6 +1699,12 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
     set_uniforms(st, pkt);
     set_textures(st, pkt);
     set_depth(st, pkt);
+    /* the program puts depth after all its targets: none may be missing */
+    if (pkt->depth.attach && pkt->num_cb < r300_us_num_targets(st)) {
+        *err = "a colour target cannot be bound beside depth";
+        free(order);
+        return false;
+    }
 
     /* Vertex order */
     f.st = st;
@@ -1656,14 +1717,9 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
     f.immd_dw = immd_dw;
 
     /*
-     * Vertex program setup: bypass draws never read prog/consts (the
-     * vertex loop below takes the memcpy(out, in, ...) arm instead of
-     * r300_pvs_run_prepared), so skip building them entirely. Where a
-     * program does run, copy only as many constant vectors as it can
-     * read: r300_pvs.c bounds every constant read by max_const ("reads
-     * beyond this return 0"), so anything past it is never looked at,
-     * and a program using a handful of constants (typical) no longer
-     * pays for copying all 256 (4 KB) of them every draw.
+     * A bypass draw reads neither the program nor the constants. Otherwise
+     * only the constant vectors the program may read are copied: r300_pvs.c
+     * returns 0 for a read beyond max_const.
      */
     if (!bypass) {
         uint32_t max_const = (cc >> 16) & 0xFF;
@@ -1724,28 +1780,17 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
      * the vertex program depend only on the index, so a repeat copies
      * the earlier result (slot + 1, 0 for none). */
     /*
-     * malloc, not calloc: xv.aux[1..3] and xv.ucp[6..7] are never written
-     * (aux.x is the only meaningful component; real R300 hardware has only
-     * 6 user clip planes, so the copy loop into the vertex-shader output
-     * never reaches index 6/7 either), by the same driver construction real
-     * hardware relies on.
+     * malloc, not calloc: xv.aux[1..3] and xv.ucp[6..7] are never read
+     * (aux.x alone has a meaning, and the card has 6 user clip planes).
      *
-     * outs[j] is different: qemu#16 found that "the route registers only
-     * read back what they need" does NOT mean the executed PVS program
-     * wrote it -- output_layout() assigns a slot to every enabled colour
-     * and texcoord register regardless of what any particular program
-     * writes, so a route configuration a test never exercised (a shifted
-     * texcoord slot from an extra colour or point size, a program that
-     * writes fewer components than its declared output count) reads
-     * malloc's garbage instead of calloc's old zero. Rather than revert to
-     * calloc for the whole 32-output buffer, read_slot below is exactly
-     * output_layout()'s own idea of what gets read (position, point size,
-     * enabled colours, enabled texcoords -- the only fields b->outs[i][*]
-     * is ever indexed by, see vtx_colors()/rs_values()/the point-size read
-     * at line ~1047), zeroed per vertex before its slot is written.
+     * A program need not write every output that output_layout() gives a
+     * slot, so read_slot, which names the outputs that are read (position,
+     * point size, enabled colours and texcoords), is zeroed for each vertex
+     * before the program runs.
      */
     uint32_t xv_n = nsrc ? nsrc : 1;
-    R300Vertex *xv = malloc(xv_n * sizeof(R300Vertex));
+    /* zeroed: a vertex is copied whole, written slots and the rest */
+    R300Vertex *xv = calloc(xv_n, sizeof(R300Vertex));
     float (*outs)[R300_PVS_NUM_OUTPUTS][4] = malloc(xv_n * sizeof(*outs));
     if (!xv || !outs) {
         *err = "out of memory";
@@ -1771,6 +1816,7 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         }
     }
     uint32_t seen_idx[64], seen_slot[64] = { 0 };
+    uint32_t pvs_steps = 0;
     for (uint32_t i = 0, j = 0; i < n && j < nsrc; i++, j++) {
         float in[R300_PVS_NUM_INPUTS][4];
         float (*out)[4] = outs[j];
@@ -1795,20 +1841,25 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         if (bypass) {
             memcpy(out, in, sizeof(outs[j]));
         } else {
-            uint32_t u = r300_pvs_run_prepared(&prepared, (const float (*)[4])in, out);
-            if (u & R300_PVS_UNSUP_FLOW) {
-                pkt->warn |= R300_WARN_FLOW;
+            uint32_t u = r300_pvs_run_prepared(&prepared, (const float (*)[4])in,
+                                               out, &pvs_steps);
+            if ((u & R300_PVS_UNSUP_FLOW) || pvs_steps > R300_PVS_DRAW_STEPS) {
+                *err = "vertex program ran away";
+                free(outs);
+                free(xv);
+                free(order);
+                return false;
             }
-            if (u & ~R300_PVS_UNSUP_FLOW) {
+            if (u) {
                 pkt->warn |= R300_WARN_PVS;
             }
         }
         if (rects && i % 3 == 2) {
             j++;
-            /* Only read_slot is ever read back for the synthesized 4th
-             * vertex too (same b->outs[i][*] consumers) -- completing all
-             * 32 outputs read garbage out of the rest on every rectangle
-             * draw for no purpose (qemu#16). */
+            /*
+             * Only the outputs in read_slot are completed for the 4th
+             * vertex too.
+             */
             for (unsigned s = 0; s < nread_slot; s++) {
                 int o = read_slot[s];
                 for (int c = 0; c < 4; c++) {
@@ -1936,6 +1987,26 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
             emit_point(&b, list[i], &prov[i], false);
         }
     }
+    if (b.ntri && b.nline && !b.oom) {
+        R300Vertex *both = realloc(b.tri,
+                                   sizeof(R300Vertex) * (b.ntri + b.nline));
+        if (both) {
+            b.tri = both;
+        } else {
+            b.oom = true;
+        }
+    }
+    if (b.oom) {
+        *err = "out of memory";
+        free(b.tri);
+        free(b.line);
+        free(prov);
+        free(list);
+        free(outs);
+        free(xv);
+        free(order);
+        return false;
+    }
     if (!b.ntri && b.nline) {
         pkt->verts = b.line;
         pkt->num_verts = b.nline;
@@ -1943,7 +2014,6 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
         free(b.tri);
     } else {
         if (b.nline) {
-            b.tri = realloc(b.tri, sizeof(R300Vertex) * (b.ntri + b.nline));
             memcpy(b.tri + b.ntri, b.line, sizeof(R300Vertex) * b.nline);
         }
         free(b.line);
@@ -2164,204 +2234,4 @@ void r300_draw_free(R300DrawPacket *pkt)
         free(pkt->tex[t].host_data);
         pkt->tex[t].host_data = NULL;
     }
-}
-
-
-/* Deliberately separate from the capped, cheap R300_DRAWLOG. The game/GL
- * dlight object is not visible here: constants and texels are GPU inputs,
- * never labelled as the original light's colour or world-space origin. */
-FILE *r300_lightlog(void)
-{
-    static FILE *f;
-    static bool init;
-
-    if (!init) {
-        const char *path = getenv("R300_LIGHTLOG");
-        init = true;
-        if (path && *path) {
-            f = fopen(path, "w");
-            if (!f) {
-                perror("R300_LIGHTLOG");
-            } else {
-                setvbuf(f, NULL, _IOFBF, 65536);
-                fprintf(f, "LIGHTLOG v1 source_dlight_rgb=unavailable "
-                        "source_dlight_origin=unavailable; GPU inputs only\n");
-            }
-        }
-    }
-    return f;
-}
-
-void r300_lightlog_draw(const R300State *st, const R300DrawPacket *pkt)
-{
-    FILE *f = r300_lightlog();
-    static uint32_t last_msl;
-    static uint8_t seen_msl[8192];
-    static uint64_t last_pvs = UINT64_MAX;
-    const R300FSUniforms *u = &pkt->uniforms;
-    unsigned long long draw = pkt->diag_draw;
-
-    if (!f) {
-        return;
-    }
-    fprintf(f, "DRAW D%llu msl=%u verts=%u+%u warn=%x tx_enable=%x "
-            "rt=%08x pitch=%08x outfmt=%08x cblend=%08x ablend=%08x "
-            "chanmask=%x alpha=%x rop=%x blend_rgba=%g,%g,%g,%g "
-            "fog=%x fog_rgba=%g,%g,%g,%g "
-            "pvs_ctrl=%08x pvs_const=%08x vap=%08x\n", draw, pkt->msl_id,
-            pkt->num_verts, pkt->num_line_verts, pkt->warn,
-            r300_reg(st, TX_ENABLE), pkt->rt_gpu_addr,
-            r300_reg(st, RB3D_COLORPITCH0), r300_reg(st, US_OUT_FMT_0),
-            u->cblend, u->ablend, u->chanmask, u->alpha_func, u->rop,
-            u->blend_color[0], u->blend_color[1], u->blend_color[2],
-            u->blend_color[3], u->fog_blend, u->fog_color[0],
-            u->fog_color[1], u->fog_color[2], u->fog_color[3],
-            r300_reg(st, VAP_PVS_CODE_CNTL_0),
-            r300_reg(st, VAP_PVS_CONST_CNTL), r300_reg(st, VAP_CNTL_STATUS));
-    /* Include zero constants: a transition back to zero is evidence too. */
-    for (unsigned i = 0; i < R300_US_NUM_CONSTS; i++) {
-        fprintf(f, "CONST D%llu c%u raw=%06x,%06x,%06x,%06x "
-                "rgba=%g,%g,%g,%g\n", draw, i,
-                r300_reg(st, PFS_PARAM_0_X + 16 * i),
-                r300_reg(st, PFS_PARAM_0_X + 16 * i + 4),
-                r300_reg(st, PFS_PARAM_0_X + 16 * i + 8),
-                r300_reg(st, PFS_PARAM_0_X + 16 * i + 12),
-                u->consts[i][0], u->consts[i][1],
-                u->consts[i][2], u->consts[i][3]);
-    }
-    for (unsigned t = 0; t < R300_NUM_TEX_UNITS; t++) {
-        const R300TexDesc *td = &pkt->tex[t];
-        if (!(r300_reg(st, TX_ENABLE) & (1u << t))) {
-            continue;
-        }
-        fprintf(f, "TEX D%llu t%u bound=%u tx_offset=%08x endian=%u "
-                "format0=%08x format1=%08x format2=%08x fmt=%02x "
-                "addr=%08x source=%s kind=%u size=%ux%u pitch=%u levels=%u "
-                "decode=%u swz=%u,%u,%u,%u flags=%x filter=%08x,%08x "
-                "gen=%u now=%u\n", draw, t, td->bound,
-                r300_reg(st, TX_OFFSET_0 + 4 * t), td->swap,
-                r300_reg(st, TX_FORMAT0_0 + 4 * t),
-                r300_reg(st, TX_FORMAT1_0 + 4 * t),
-                r300_reg(st, TX_FORMAT2_0 + 4 * t), td->format,
-                td->gpu_addr, td->host_data ? "GART" : "VRAM", td->kind,
-                td->width, td->height, td->pitch_bytes, td->levels,
-                u->tex_info[t][1], u->tex_swz[t][0], u->tex_swz[t][1],
-                u->tex_swz[t][2], u->tex_swz[t][3], u->tex_dim[t][3],
-                td->filter0, td->filter1, td->write_gen, td->gen_now);
-    }
-    /* The generated shader contains the actual texture combine, routing,
-     * output swizzles and blend equations. Print each program once. */
-    bool new_msl = pkt->msl_id < sizeof(seen_msl) * 8 ?
-        !(seen_msl[pkt->msl_id / 8] & (1u << (pkt->msl_id % 8))) :
-        pkt->msl_id != last_msl;
-    if (pkt->msl && new_msl) {
-        char *us = r300_us_disasm(st);
-        fprintf(f, "US D%llu id=%u BEGIN\n%s\nUS END\n",
-                draw, pkt->msl_id, us ? us : "disassembly unavailable");
-        free(us);
-        fprintf(f, "MSL D%llu id=%u BEGIN\n%s\nMSL END\n",
-                draw, pkt->msl_id, pkt->msl);
-        last_msl = pkt->msl_id;
-        if (pkt->msl_id < sizeof(seen_msl) * 8) {
-            seen_msl[pkt->msl_id / 8] |= 1u << (pkt->msl_id % 8);
-        }
-    }
-    if (st->pvs_gen != last_pvs) {
-        fprintf(f, "STATE D%llu pvs_gen=%llu BEGIN\n", draw,
-                (unsigned long long)st->pvs_gen);
-        r300_state_dump(st, f);
-        fprintf(f, "STATE END\n");
-        last_pvs = st->pvs_gen;
-    }
-    for (unsigned v = 0; pkt->verts && v < pkt->num_verts && v < 3; v++) {
-        const R300Vertex *x = &pkt->verts[v];
-        fprintf(f, "VERT D%llu v%u clip=%g,%g,%g,%g", draw, v,
-                x->pos[0], x->pos[1], x->pos[2], x->pos[3]);
-        for (unsigned k = 0; k < R300_NUM_VARYINGS; k++) {
-            fprintf(f, " v%u=%g,%g,%g,%g", k, x->v[k][0], x->v[k][1],
-                    x->v[k][2], x->v[k][3]);
-        }
-        fprintf(f, "\n");
-    }
-}
-
-/* Compare level-zero RGBA8 bytes independently of the renderer's dirty
- * generations/cache. Cache collisions explicitly start a new baseline.
- * No GPU waits: the caller must skip GPU-busy memory. Bounded to 64 MB. */
-void r300_lightlog_texels(const R300DrawPacket *pkt, unsigned unit,
-                          const uint8_t *bytes)
-{
-    static struct {
-        uint32_t addr, width, height, pitch;
-        bool gart;
-        uint8_t *bytes;
-    } prev[64];
-    const R300TexDesc *td = &pkt->tex[unit];
-    FILE *f = r300_lightlog();
-    uint64_t len = (uint64_t)td->pitch_bytes * td->height;
-    unsigned slot = (td->gpu_addr >> 5 ^ td->gpu_addr >> 16) % 64;
-    unsigned long long draw = pkt->diag_draw;
-
-    if (!f) {
-        return;
-    }
-    if (td->kind != R300_TEXK_RGBA8 || td->dim != R300_TEXDIM_2D ||
-        !td->width || !td->height || td->pitch_bytes < (uint64_t)td->width * 4 ||
-        len > td->size_bytes || len > 1024 * 1024) {
-        fprintf(f, "TEXELS D%llu t%u skipped=unsupported-layout-or-size\n",
-                draw, unit);
-        return;
-    }
-    bool baseline = !prev[slot].bytes || prev[slot].addr != td->gpu_addr ||
-        prev[slot].width != td->width || prev[slot].height != td->height ||
-        prev[slot].pitch != td->pitch_bytes ||
-        prev[slot].gart != (td->host_data != NULL);
-    if (baseline) {
-        free(prev[slot].bytes);
-        prev[slot].bytes = malloc(len);
-        if (!prev[slot].bytes) {
-            fprintf(f, "TEXELS D%llu t%u skipped=allocation\n", draw, unit);
-            return;
-        }
-        prev[slot].addr = td->gpu_addr;
-        prev[slot].width = td->width;
-        prev[slot].height = td->height;
-        prev[slot].pitch = td->pitch_bytes;
-        prev[slot].gart = td->host_data != NULL;
-    }
-    uint32_t changed = 0, minx = td->width, miny = td->height, maxx = 0, maxy = 0;
-    uint64_t hash = UINT64_C(14695981039346656037);
-    for (unsigned y = 0; y < td->height; y++) {
-        for (unsigned x = 0; x < td->width; x++) {
-            size_t off = (size_t)y * td->pitch_bytes + x * 4;
-            const uint8_t *p = bytes + off, *old = prev[slot].bytes + off;
-            for (unsigned c = 0; c < 4; c++) {
-                hash = (hash ^ p[c]) * UINT64_C(1099511628211);
-            }
-            if (!baseline && !memcmp(p, old, 4)) {
-                continue;
-            }
-            if (x < minx) { minx = x; }
-            if (y < miny) { miny = y; }
-            if (x > maxx) { maxx = x; }
-            if (y > maxy) { maxy = y; }
-            /* Every changed texel, not just the atlas corner: the light
-             * can occupy an arbitrary subrect. Bytes are memory order,
-             * not purported source RGB. Use TEX decode/swz and MSL. */
-            fprintf(f, "PIX D%llu t%u xy=%u,%u old=", draw, unit, x, y);
-            if (baseline) {
-                fprintf(f, "none");
-            } else {
-                fprintf(f, "%02x%02x%02x%02x", old[0], old[1], old[2], old[3]);
-            }
-            fprintf(f, " new=%02x%02x%02x%02x\n", p[0], p[1], p[2], p[3]);
-            changed++;
-        }
-    }
-    fprintf(f, "TEXELS D%llu t%u addr=%08x baseline=%u hash=%016llx "
-            "changed=%u bbox=%u,%u-%u,%u\n", draw, unit, td->gpu_addr,
-            baseline, (unsigned long long)hash, changed,
-            changed ? minx : 0, changed ? miny : 0,
-            changed ? maxx + 1 : 0, changed ? maxy + 1 : 0);
-    memcpy(prev[slot].bytes, bytes, len);
 }

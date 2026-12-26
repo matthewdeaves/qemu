@@ -26,6 +26,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "qemu/module.h"
+#include "migration/vmstate.h"
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_host.h"
 #include "hw/pci-host/uninorth.h"
@@ -49,6 +50,7 @@
  * registers follow immediately after it.
  */
 #define UNI_N_AGP_CAP_OFFSET   0x80
+#define UNI_N_CFG_AGP_COMMAND  (UNI_N_AGP_CAP_OFFSET + 8)
 #define UNI_N_CFG_AGP_BASE     0x90
 #define UNI_N_CFG_GART_CTRL    0x94
 #define UNI_N_CFG_INTERNAL_STATUS 0x98
@@ -72,7 +74,7 @@ static void unin_add_agp_capability(PCIDevice *d, Error **errp)
     d->config[cap + 2] = 0x20;                      /* AGP revision 2.0 */
     /* Status: RQ depth 0x1f, sideband addressing, 4x/2x/1x rates. */
     pci_set_long(d->config + cap + 4, 0x1f000207);
-    pci_set_long(d->wmask + cap + 8, 0xffffffff);   /* AGP command */
+    pci_set_long(d->wmask + UNI_N_CFG_AGP_COMMAND, 0xffffffff);
     pci_set_long(d->wmask + UNI_N_CFG_GART_BASE, 0xffffffff);
     pci_set_long(d->wmask + UNI_N_CFG_AGP_BASE, 0xffffffff);
     pci_set_long(d->wmask + UNI_N_CFG_GART_CTRL, 0xffffffff);
@@ -86,7 +88,11 @@ static void unin_add_agp_capability(PCIDevice *d, Error **errp)
     pci_set_long(d->config + UNI_N_CFG_INTERNAL_STATUS, 0x00000001);
 }
 
-static hwaddr unin_agp_gart_base;
+/*
+ * The GART base is the bridge's config register.  This only remembers which
+ * bridge was programmed, for the graphics card, which may sit on another bus.
+ */
+static PCIDevice *unin_gart_bridge;
 static uint32_t unin_agp_gart_gen;     /* bumped on any GART register write */
 
 uint32_t uninorth_get_agp_gart_gen(void)
@@ -96,7 +102,12 @@ uint32_t uninorth_get_agp_gart_gen(void)
 
 hwaddr uninorth_get_agp_gart_base(void)
 {
-    return unin_agp_gart_base;
+    if (!unin_gart_bridge) {
+        return 0;
+    }
+    /* The low bits carry control flags; the table is page aligned. */
+    return pci_get_long(unin_gart_bridge->config + UNI_N_CFG_GART_BASE) &
+           ~0xFFFU;
 }
 
 static int pci_unin_map_irq(PCIDevice *pci_dev, int irq_num)
@@ -398,14 +409,59 @@ static void unin_agp_pci_host_config_write(PCIDevice *d, uint32_t addr,
         qatomic_inc(&unin_agp_gart_gen);
     }
     if (ranges_overlap(addr, len, UNI_N_CFG_GART_BASE, 4)) {
-        uint32_t base = pci_get_long(d->config + UNI_N_CFG_GART_BASE);
-        /*
-         * The low bits carry control flags (bit 0 enables the GART); the
-         * table itself is page aligned.
-         */
-        unin_agp_gart_base = (hwaddr)(base & ~0xFFFU);
+        unin_gart_bridge = d;
     }
 }
+
+static void unin_agp_bridge_reset(DeviceState *dev)
+{
+    PCIDevice *d = PCI_DEVICE(dev);
+
+    /* AGP command, GART base, AGP base and GART control, side by side */
+    memset(d->config + UNI_N_CFG_AGP_COMMAND, 0,
+           UNI_N_CFG_GART_CTRL + 4 - UNI_N_CFG_AGP_COMMAND);
+    if (unin_gart_bridge == d) {
+        unin_gart_bridge = NULL;
+    }
+    qatomic_inc(&unin_agp_gart_gen);
+}
+
+static bool unin_agp_bridge_needed(void *opaque)
+{
+    PCIDevice *d = opaque;
+    int reg;
+
+    /* A guest that never programmed AGP has nothing to carry over. */
+    for (reg = UNI_N_CFG_AGP_COMMAND; reg <= UNI_N_CFG_GART_CTRL; reg += 4) {
+        if (pci_get_long(d->config + reg)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static int unin_agp_bridge_post_load(void *opaque, int version_id)
+{
+    PCIDevice *d = opaque;
+
+    if (pci_get_long(d->config + UNI_N_CFG_GART_BASE)) {
+        unin_gart_bridge = d;
+    }
+    qatomic_inc(&unin_agp_gart_gen);
+    return 0;
+}
+
+static const VMStateDescription vmstate_unin_agp_bridge = {
+    .name = "uni-north-agp-bridge",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = unin_agp_bridge_needed,
+    .post_load = unin_agp_bridge_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, UNINMainPCIHost),
+        VMSTATE_END_OF_LIST()
+    }
+};
 
 static void u3_agp_pci_host_realize(PCIDevice *d, Error **errp)
 {
@@ -431,6 +487,8 @@ static void unin_main_pci_host_class_init(ObjectClass *klass, const void *data)
 
     k->realize   = unin_main_pci_host_realize;
     k->config_write = unin_agp_pci_host_config_write;
+    device_class_set_legacy_reset(dc, unin_agp_bridge_reset);
+    dc->vmsd = &vmstate_unin_agp_bridge;
     k->vendor_id = PCI_VENDOR_ID_APPLE;
     k->device_id = PCI_DEVICE_ID_APPLE_UNI_N_PCI;
     device_class_set_props(dc, unin_main_pci_host_props);
@@ -489,6 +547,8 @@ static void unin_agp_pci_host_class_init(ObjectClass *klass, const void *data)
 
     k->realize   = unin_agp_pci_host_realize;
     k->config_write = unin_agp_pci_host_config_write;
+    device_class_set_legacy_reset(dc, unin_agp_bridge_reset);
+    dc->vmsd = &vmstate_unin_agp_bridge;
     k->vendor_id = PCI_VENDOR_ID_APPLE;
     k->device_id = PCI_DEVICE_ID_APPLE_UNI_N_AGP;
     k->revision  = 0x00;
@@ -503,7 +563,7 @@ static void unin_agp_pci_host_class_init(ObjectClass *klass, const void *data)
 static const TypeInfo unin_agp_pci_host_info = {
     .name = "uni-north-agp",
     .parent = TYPE_PCI_DEVICE,
-    .instance_size = sizeof(PCIDevice),
+    .instance_size = sizeof(UNINMainPCIHost),
     .class_init = unin_agp_pci_host_class_init,
     .interfaces = (const InterfaceInfo[]) {
         { INTERFACE_CONVENTIONAL_PCI_DEVICE },

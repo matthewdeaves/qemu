@@ -30,18 +30,20 @@ static void gen_set_cr1_from_fpscr(DisasContext *ctx)
 #endif
 
 /***                       Floating-Point arithmetic                       ***/
-/* Op codes for helper_fastfp_ab/acb (fpu_helper.c). */
+/* Which operation of fastfp.h a helper is, or -1. */
 static int fastfp_op(void *helper)
 {
     static const struct { void *h; int op; } map[] = {
-        { gen_helper_FADD, 0 }, { gen_helper_FADDS, 1 },
-        { gen_helper_FSUB, 2 }, { gen_helper_FSUBS, 3 },
-        { gen_helper_FMUL, 4 }, { gen_helper_FMULS, 5 },
-        { gen_helper_FDIV, 6 }, { gen_helper_FDIVS, 7 },
-        { gen_helper_FMADD, 16 }, { gen_helper_FMADDS, 17 },
-        { gen_helper_FMSUB, 18 }, { gen_helper_FMSUBS, 19 },
-        { gen_helper_FNMADD, 20 }, { gen_helper_FNMADDS, 21 },
-        { gen_helper_FNMSUB, 22 }, { gen_helper_FNMSUBS, 23 },
+        { gen_helper_FADD, PPC_FF_ADD }, { gen_helper_FADDS, PPC_FF_ADDS },
+        { gen_helper_FSUB, PPC_FF_SUB }, { gen_helper_FSUBS, PPC_FF_SUBS },
+        { gen_helper_FMUL, PPC_FF_MUL }, { gen_helper_FMULS, PPC_FF_MULS },
+        { gen_helper_FDIV, PPC_FF_DIV }, { gen_helper_FDIVS, PPC_FF_DIVS },
+        { gen_helper_FMADD, PPC_FF_MADD }, { gen_helper_FMADDS, PPC_FF_MADDS },
+        { gen_helper_FMSUB, PPC_FF_MSUB }, { gen_helper_FMSUBS, PPC_FF_MSUBS },
+        { gen_helper_FNMADD, PPC_FF_NMADD }, { gen_helper_FNMADDS,
+                                              PPC_FF_NMADDS },
+        { gen_helper_FNMSUB, PPC_FF_NMSUB }, { gen_helper_FNMSUBS,
+                                              PPC_FF_NMSUBS },
     };
     for (size_t i = 0; i < ARRAY_SIZE(map); i++) {
         if (map[i].h == helper) {
@@ -68,7 +70,8 @@ static bool do_helper_acb(DisasContext *ctx, arg_A *a,
         get_fpr(t0, a->fra);
         get_fpr(t1, a->frc);
         get_fpr(t2, a->frb);
-        gen_helper_fastfp_acb(t3, tcg_env, t0, t1, t2, tcg_constant_i32(op));
+        gen_helper_fastfp_acb(t3, tcg_env, t0, t1, t2,
+                              tcg_constant_i32(op | a->frt << 8));
         set_fpr(a->frt, t3);
     } else {
         gen_reset_fpstatus();
@@ -99,7 +102,8 @@ static bool do_helper_ab(DisasContext *ctx, arg_A_tab *a,
     get_fpr(t0, a->fra);
     get_fpr(t1, a->frb);
     if (op >= 0) {
-        gen_helper_fastfp_ab(t2, tcg_env, t0, t1, tcg_constant_i32(op));
+        gen_helper_fastfp_ab(t2, tcg_env, t0, t1,
+                             tcg_constant_i32(op | a->frt << 8));
         set_fpr(a->frt, t2);
     } else {
         gen_reset_fpstatus();
@@ -127,7 +131,8 @@ static bool do_helper_ac(DisasContext *ctx, arg_A_tac *a,
     get_fpr(t0, a->fra);
     get_fpr(t1, a->frc);
     if (op >= 0) {
-        gen_helper_fastfp_ab(t2, tcg_env, t0, t1, tcg_constant_i32(op));
+        gen_helper_fastfp_ab(t2, tcg_env, t0, t1,
+                             tcg_constant_i32(op | a->frt << 8));
         set_fpr(a->frt, t2);
     } else {
         gen_reset_fpstatus();
@@ -432,6 +437,7 @@ static void gen_mcrfs(DisasContext *ctx)
     bfa = crfS(ctx->opcode);
     nibble = 7 - bfa;
     shift = 4 * nibble;
+    gen_helper_fpscr_sync(tcg_env);
     tcg_gen_shri_tl(tmp, cpu_fpscr, shift);
     tcg_gen_trunc_tl_i32(cpu_crf[crfD(ctx->opcode)], tmp);
     tcg_gen_andi_i32(cpu_crf[crfD(ctx->opcode)], cpu_crf[crfD(ctx->opcode)],
@@ -450,6 +456,7 @@ static TCGv_i64 place_from_fpscr(int rt, uint64_t mask)
     TCGv_i64 fpscr = tcg_temp_new_i64();
     TCGv_i64 fpscr_masked = tcg_temp_new_i64();
 
+    gen_helper_fpscr_sync(tcg_env);
     tcg_gen_extu_tl_i64(fpscr, cpu_fpscr);
     tcg_gen_andi_i64(fpscr_masked, fpscr, mask);
     set_fpr(rt, fpscr_masked);
@@ -859,8 +866,10 @@ static void glue(gen_, name##x)(DisasContext *ctx)                            \
     gen_qemu_##stop(ctx, t0, EA);                                             \
 }
 
-/* helper_tosingle inline when no denormalisation is needed (a double
- * exponent above 896, which includes Inf and NaN), as for stfs. */
+/*
+ * helper_tosingle inline when no denormalisation is needed (a double
+ * exponent above 896, which includes Inf and NaN), as for stfs.
+ */
 static void gen_tosingle(TCGv_i32 dest, TCGv_i64 src)
 {
     TCGLabel *slow = gen_new_label(), *done = gen_new_label();

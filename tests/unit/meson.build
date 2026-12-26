@@ -129,6 +129,7 @@ endif
 if have_system
   tests += {
     'ptimer-test': ['ptimer-test-stubs.c', meson.project_source_root() / 'hw/core/ptimer.c'],
+    'test-ppc-mac-gpu-vp': [meson.project_source_root() / 'hw/display/ppc_mac_gpu_vp.c'],
     'test-iov': [],
     'test-opts-visitor': [testqapi],
     'test-xs-node': [qom],

@@ -3,6 +3,8 @@
  * binds it, and check the colour-buffer formats other than ARGB8888
  * (float, 16-bit, 565/1555/4444, I8, UV88; COLOR_ENDIAN) and the texture
  * formats the shader decodes itself (float, 16-bit, YUV 4:2:2).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #import <Metal/Metal.h>
 #include <math.h>

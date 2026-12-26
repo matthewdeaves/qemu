@@ -10,6 +10,7 @@
 #include <glib/gstdio.h>
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "mac99-g4.h"
 
 #define ROM_SIZE        0x1000
 #define ROM_ENTRY       0x100           /* reset vector */
@@ -69,7 +70,8 @@ static QTestState *start(const uint32_t *code, size_t n,
     g_assert_cmpint(write(fd, rom, ROM_SIZE), ==, ROM_SIZE);
     close(fd);
 
-    qts = qtest_initf("-M mac99 -accel tcg -bios %s", path);
+    /* a G4 by name: the 970 has no BATs of this kind */
+    qts = qtest_initf(MAC99_G4 " -accel tcg -bios %s", path);
     g_unlink(path);
     return qts;
 }

@@ -354,12 +354,10 @@ static bool do_ldst_multiple(DisasContext *ctx, arg_D *a, bool store)
     ea = do_ea_calc(ctx, a->ra, tcg_constant_tl(a->si));
 
     /*
-     * Expand inline: each word goes through the TLB fast path instead of a
-     * helper that probes the whole range first.  Apple's compilers emit
-     * lmw/stmw in most prologues and epilogues, so the helper dominated
-     * Mac OS X guests.  A fault part-way through restarts the instruction
-     * with some registers already loaded, which the architecture allows;
-     * the address lives in a temporary, so rA in the range is harmless.
+     * Inline, each word through the TLB fast path. A fault part-way
+     * restarts the instruction with some registers already loaded, which
+     * the architecture allows; the address is in a temporary, so rA in the
+     * range is harmless.
      */
     for (int r = a->rt; r < 32; r++) {
         if (store) {

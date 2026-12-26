@@ -506,7 +506,7 @@ void HELPER(VPRTYBQ)(ppc_avr_t *r, ppc_avr_t *b, uint32_t v)
 }
 
 /*
- * PPC_VMX_HOST=0 in the environment switches the host-NEON AltiVec paths
+ * PPCMAC_VMX_HOST=0 in the environment switches the host-NEON AltiVec paths
  * (these float fast paths and the tbl_vec translations in vmx-impl.c.inc)
  * back to the softfloat/out-of-line helpers.  Read once at startup.
  */
@@ -514,7 +514,7 @@ bool ppc_vmx_host_ops = true;
 
 static void __attribute__((constructor)) ppc_vmx_host_ops_init(void)
 {
-    const char *e = getenv("PPC_VMX_HOST");
+    const char *e = getenv("PPCMAC_VMX_HOST");
 
     if (e && !strcmp(e, "0")) {
         ppc_vmx_host_ops = false;

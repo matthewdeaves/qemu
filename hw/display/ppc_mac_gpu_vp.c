@@ -226,10 +226,10 @@ static float vp_src_comp(const PPCMacGPUVPState *st, const PPCMacGPUVPSrc *s,
     float v;
     uint32_t i;
 
-    if (sel == VP_SEL_ZERO) {
-        v = 0.0f;
-    } else if (sel == VP_SEL_ONE) {
+    if (sel == VP_SEL_ONE) {
         v = 1.0f;
+    } else if (sel >= VP_SEL_ZERO) {
+        v = 0.0f;           /* 6 and 7 have no meaning: not a component */
     } else {
         i = s->index + (s->relative ? a0 : 0);
         switch (s->class) {
@@ -282,7 +282,7 @@ void ppc_mac_gpu_vp_run(PPCMacGPUVPState *st, const PPCMacGPUVPInst *prog,
 
     for (uint32_t pc = 0; pc < count; pc++) {
         const PPCMacGPUVPInst *in = &prog[pc];
-        float s0[4], s1[4], s2[4], r[4] = { 0, 0, 0, 0 };
+        float s0[4] = { 0 }, s1[4], s2[4], r[4] = { 0, 0, 0, 0 };
         float *dst;
 
         if (in->sources > 0) { vp_read(st, &in->src[0], a0, s0); }
@@ -295,7 +295,10 @@ void ppc_mac_gpu_vp_run(PPCMacGPUVPState *st, const PPCMacGPUVPInst *prog,
         case VP_OP_ARL:
             /* The address register: a whole number, used to index constants
              * (Halo's skinning picks a bone matrix with it). */
-            a0 = (int)s0[0];
+            /* A float an int cannot hold must not be converted: past every
+             * register file is all it needs to be, and not-a-number is 0. */
+            a0 = s0[0] >= 1024.0f ? 1024 : s0[0] <= -1024.0f ? -1024 :
+                 s0[0] == s0[0] ? (int)s0[0] : 0;
             continue;
         case VP_OP_MUL:
             for (int c = 0; c < 4; c++) { r[c] = s0[c] * s1[c]; }

@@ -111,12 +111,17 @@ char *r300_us_to_msl(const R300State *st, const R300FSDesc *desc,
  * r300_us_to_msl() for the draw path, which needs the same program over
  * and over: the MSL is generated once per distinct set of the registers
  * it depends on and kept.  Returns the cached source (owned by the cache,
- * never freed) and in *id a number unique to it, so callers can key their
+ * good until a later call: a guest can make programs without end, so a
+ * full cache is emptied) and in *id a number unique to it, so callers can key their
  * own caches on the number instead of the text.  *ow_ar is whether the
  * program writes its W output from alpha ("ow = ar").
  */
+#ifndef R300_US_CACHE_MAX               /* mutation testing makes it small */
+#define R300_US_CACHE_MAX 2048          /* about 80 MB of source */
+#endif
 const char *r300_us_msl_cached(const R300State *st, const R300FSDesc *desc,
                                uint32_t *id, bool *ow_ar, const char **err);
+unsigned r300_us_cache_entries(void);
 
 /*
  * Texture formats (TX_FORMAT1.TXFORMAT) the shader decodes itself from the

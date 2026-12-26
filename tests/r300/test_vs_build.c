@@ -1,4 +1,5 @@
-/* GPU packet selection, translation cache and CPU safety switch. No GPU needed. */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* GPU packet selection, translation cache, CPU safety switch. No GPU. */
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,13 +17,17 @@ static R300DrawPacket build(R300State *st, unsigned prim)
     R300DrawPacket p;
     const char *err = NULL;
     packet[0] = (packet[0] & ~15u) | prim;
-    bool ok = r300_draw_build(st, &arr, 0x35, packet, 49, no_read, NULL, &p, &err);
-    if (!ok) { fprintf(stderr, "build: %s\n", err); }
+    bool ok = r300_draw_build(st, &arr, 0x35, packet, 49, no_read, NULL, &p,
+                              &err);
+    if (!ok) {
+        fprintf(stderr, "build: %s\n", err);
+    }
     assert(ok);
     return p;
 }
 
-static void fallback(const char *name, unsigned reg, uint32_t value, unsigned prim)
+static void fallback(const char *name, unsigned reg, uint32_t value,
+                     unsigned prim)
 {
     R300State st = base;
     r300_state_write(&st, reg, value);
@@ -42,13 +47,25 @@ int main(void)
     while (fgets(line, sizeof(line), f)) {
         unsigned a, v, i, d[4];
         float c[4];
-        if (strstr(line, "PVS code")) { mode = 1; continue; }
-        if (strstr(line, "PVS constants")) { mode = 2; continue; }
-        if (mode == 0 && sscanf(line, " %x %x", &a, &v) == 2) r300_state_write(&base, a, v);
-        if (mode == 1 && sscanf(line, " %u: %x %x %x %x", &i, &d[0], &d[1], &d[2], &d[3]) == 5)
+        if (strstr(line, "PVS code")) {
+            mode = 1;
+            continue;
+        }
+        if (strstr(line, "PVS constants")) {
+            mode = 2;
+            continue;
+        }
+        if (mode == 0 && sscanf(line, " %x %x", &a, &v) == 2) {
+            r300_state_write(&base, a, v);
+        }
+        if (mode == 1 && sscanf(line, " %u: %x %x %x %x", &i, &d[0], &d[1],
+                                &d[2], &d[3]) == 5) {
             memcpy(&base.pvs_mem[i * 4], d, 16);
-        if (mode == 2 && sscanf(line, " c%u %f %f %f %f", &i, &c[0], &c[1], &c[2], &c[3]) == 5)
+        }
+        if (mode == 2 && sscanf(line, " c%u %f %f %f %f", &i, &c[0], &c[1],
+                                &c[2], &c[3]) == 5) {
             memcpy(&base.pvs_mem[(512 + i) * 4], c, 16);
+        }
     }
     fclose(f);
     float verts[4][12] = {
@@ -62,14 +79,17 @@ int main(void)
     assert(cpu.verts && !cpu.vs_msl); /* non-Metal capability defaults off */
     base.gpu_vs = true;
     R300DrawPacket gpu = build(&base, 13);
-    if (getenv("R300_CPU_VS")) {
+    if (getenv("PPCMAC_R300_CPU_VS")) {
         assert(gpu.verts && !gpu.vs_msl && gpu.num_verts == cpu.num_verts);
         for (unsigned i = 0; i < cpu.num_verts; i++) {
-            assert(!memcmp(cpu.verts[i].pos, gpu.verts[i].pos, sizeof(cpu.verts[i].pos)));
-            assert(!memcmp(cpu.verts[i].v, gpu.verts[i].v, sizeof(cpu.verts[i].v)));
+            assert(!memcmp(cpu.verts[i].pos, gpu.verts[i].pos,
+                           sizeof(cpu.verts[i].pos)));
+            assert(!memcmp(cpu.verts[i].v, gpu.verts[i].v,
+                           sizeof(cpu.verts[i].v)));
             assert(cpu.verts[i].aux[0] == gpu.verts[i].aux[0]);
         }
-        puts("R300_CPU_VS=1: Metal-capable draw uses interpreter; all vertex positions, varyings and fog match PASS");
+        puts("PPCMAC_R300_CPU_VS=1: Metal-capable draw uses interpreter; "
+             "all vertex positions, varyings and fog match PASS");
     } else {
         assert(gpu.vs_msl && !gpu.verts && gpu.vs_idx && gpu.vs_u);
         assert(gpu.num_verts == 6 && gpu.vs_in_vecs == 12);
@@ -92,7 +112,8 @@ int main(void)
         assert(again.vs_id != gpu.vs_id);
         r300_draw_free(&again);
         changed = base;
-        r300_state_write(&changed, 0x4310, r300_reg(&changed, 0x4310) ^ (1u << 13));
+        r300_state_write(&changed, 0x4310, r300_reg(&changed,
+                                                    0x4310) ^ (1u << 13));
         again = build(&changed, 13);
         assert(again.vs_id != gpu.vs_id);
         r300_draw_free(&again);
@@ -105,14 +126,29 @@ int main(void)
         assert(!!strstr(again.vs_msl, "cp.w = 1.0f;") ==
                !(r300_reg(&changed, 0x20B0) & (1u << 10)));
         r300_draw_free(&again);
-        puts("GPU packet: 4 inputs / 6 indices; program+state cache and uniform-only reuse PASS");
+        /* Programs without end: the kept translations stay bounded. */
+        for (unsigned i = 0; i < R300_VS_CACHE_MAX + 10; i++) {
+            changed = base;
+            changed.pvs_mem[1] ^= (i & 255) << 5;
+            changed.pvs_mem[2] ^= (i >> 8) << 5;
+            again = build(&changed, 13);
+            r300_draw_free(&again);
+            assert(r300_vs_cache_entries() <= R300_VS_CACHE_MAX);
+        }
+        again = build(&base, 13);
+        assert(again.vs_msl);
+        r300_draw_free(&again);
+        printf("vertex program cache: %u kept PASS\n", r300_vs_cache_entries());
+        puts("GPU packet: 4 inputs / 6 indices; program+state cache and "
+             "uniform-only reuse PASS");
         fallback("points", 0x4288, 0, 1);
         fallback("lines", 0x4288, 0, 2);
         fallback("rectangle lists", 0x4288, 0, 8);
         fallback("polygon mode", 0x4288, 1, 13);
         fallback("flat colours", 0x4278, 0, 13);
         fallback("two-sided colours", 0x2090, r300_reg(&base, 0x2090) | 8, 13);
-        fallback("flow control", 0x22DC, 1, 13);
+        /* a LOOP of no turns: flow control, and a program that ends */
+        fallback("flow control", 0x22DC, 2, 13);
         fallback("AA resolve", 0x4E88, 1, 13);
     }
     r300_draw_free(&cpu);
@@ -124,7 +160,9 @@ int main(void)
     float in[32][4] = { { 2, 3, 4, 5 } }, out[32][4] = { 0 }, c[256][4] = { 0 };
     R300PVSProgram prog = { .code = code, .consts = c };
     assert(r300_pvs_run(&prog, in, out) == 0);
-    for (unsigned k = 0; k < 4; k++) { assert(out[0][k] == in[0][k] * in[0][k]); }
+    for (unsigned k = 0; k < 4; k++) {
+        assert(out[0][k] == in[0][k] * in[0][k]);
+    }
     puts("dual-issue vector third operand is zero PASS");
     return 0;
 }

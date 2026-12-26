@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Files taken over from other projects, as they came in. Lint
+# (tests/lint-changed.py) runs clang-tidy, not checkpatch, on the lines this
+# project wrote in them: those keep the style around them.
+
+# ed7ee106b7, linuxkid473: hw/display: ati-radeon-9700, an R300 for mac99 with a Metal 3D pipeline
+hw/display/ppc_mac_gpu.c
+hw/display/ppc_mac_gpu_3d_regs.h
+hw/display/ppc_mac_gpu_metal.m
+hw/display/ppc_mac_gpu_renderer.h
+hw/display/ppc_mac_gpu_renderer_sw.c
+hw/display/ppc_mac_gpu_surface.h
+hw/display/ppc_mac_gpu_vp.c
+hw/display/r300/r300_draw.c
+hw/display/r300/r300_draw.h
+hw/display/r300/r300_pvs.c
+hw/display/r300/r300_pvs.h
+hw/display/r300/r300_regnames.h
+hw/display/r300/r300_sb.h
+hw/display/r300/r300_state.c
+hw/display/r300/r300_state.h
+hw/display/r300/r300_us.c
+hw/display/r300/r300_us.h
+include/hw/display/ppc_mac_gpu.h
+include/hw/display/ppc_mac_gpu_vp.h
+tests/r300/mslcheck.m
+tests/r300/qe_draw1_full.txt
+tests/r300/qe_state_draw1.txt
+tests/r300/run.sh
+tests/r300/test_draw.c
+tests/r300/test_features.c
+tests/r300/test_fmt.m
+tests/r300/test_pvs.c
+tests/r300/test_raster.m
+tests/r300/test_us.c
+tests/r300/test_zs.m
+
+# 1647126cf0, Mark Cave-Ayland: hw/audio/screamer: sound for mac99 and g3beige
+hw/audio/screamer.c
+include/hw/audio/screamer.h

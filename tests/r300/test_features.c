@@ -2,9 +2,14 @@
  * Draw assembly for the 3D features games need: depth/stencil state,
  * culling, and DRAW_INDX_2 with indices from memory (INDX_BUFFER).
  * Built on the first Quartz Extreme draw's state (qe_draw1_full.txt).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
+#undef NDEBUG
+#include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "../../hw/display/r300/r300_draw.h"
 
@@ -152,11 +157,21 @@ static void rendering_completeness(void)
     CHECK(p.uniforms.tex_dim[0][3] == (R300_TEXF_SIGNED_X | R300_TEXF_GAMMA | R300_TEXF_POT_ROWS),
           "tex flags %x", p.uniforms.tex_dim[0][3]);
     r300_draw_free(&p);
+    /* A least mip level of 7 in a chain of 0 to 6 is level 6. */
+    r300_state_write(&st, 0x4400, (2u << 9) | (2u << 11) | (2u << 13) | (7u << 17));
+    d = immd_pkt(13, 4, quad4, &n);
+    r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err);
+    CHECK(p.uniforms.tex_lod[0][1] == 6, "least lod %g", p.uniforms.tex_lod[0][1]);
+    r300_draw_free(&p);
     r300_state_write(&st, 0x4480, 7 | (7u << 11) | (2u << 22));            /* 8x8x4 */
     r300_state_write(&st, 0x44C0, 0x0C | (1u << 25));                      /* 3D */
     r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err);
     CHECK(p.tex[0].dim == R300_TEXDIM_3D && p.tex[0].depth == 4 && p.tex[0].size_bytes == 1024,
           "3D unit dim %u depth %u size %u", p.tex[0].dim, p.tex[0].depth, p.tex[0].size_bytes);
+    r300_draw_free(&p);
+    r300_state_write(&st, 0x4480, 7 | (7u << 11) | (15u << 22));           /* 8x8x32768 */
+    r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err);
+    CHECK(p.tex[0].depth == 2048, "3D unit depth %u past the limit", p.tex[0].depth);
     r300_draw_free(&p);
     r300_state_write(&st, 0x44C0, 0x0C | (2u << 25));                      /* cube */
     r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err);
@@ -322,6 +337,21 @@ static void rendering_completeness(void)
     CHECK(p.msl && strstr(p.msl, "c2 [[color(2)]]") && strstr(p.msl, "z [[color(3)]]"),
           "MRT outputs missing");
     r300_draw_free(&p);
+    /*
+     * A target that cannot be bound, with a depth buffer: the program puts
+     * depth after all its targets, so fewer cannot be drawn.
+     */
+    uint32_t pitch_b = r300_reg(&st, 0x4E3C);
+    r300_state_write(&st, 0x4E3C, 0);
+    CHECK(r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err) &&
+          p.num_cb == 1, "no depth: draws the targets before, got %u", p.num_cb);
+    r300_draw_free(&p);
+    r300_state_write(&st, 0x4F00, 2);
+    CHECK(!r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err),
+          "depth with fewer targets than the program's was accepted");
+    r300_draw_free(&p);
+    r300_state_write(&st, 0x4F00, 0);
+    r300_state_write(&st, 0x4E3C, pitch_b);
     r300_state_write(&st, 0x4E00, 0);
 
     /* COLOR_ENDIAN 0 ARGB8888 targets are stored swapped (r300_cb_swap32) */
@@ -332,8 +362,77 @@ static void rendering_completeness(void)
     r300_draw_free(&p);
 }
 
+/*
+ * A vertex program that writes a colour and no more leaves the other
+ * interpolants of a vertex unwritten: they are zero, not what the host's
+ * allocator had there (meson sets MALLOC_PERTURB_, and MallocPreScribble).
+ */
+static void vertex_unwritten_slots(void)
+{
+    R300Arrays none = { 0 };
+    R300DrawPacket p;
+    const char *err;
+
+    load_state();
+    CHECK(r300_draw_build(&st, &none, 0x35, immd, 49, rd, NULL, &p, &err),
+          "build: %s", err);
+    for (uint32_t i = 0; p.verts && i < p.num_verts; i++) {
+        CHECK(p.verts[i].v[9][3] == 0.0f && p.verts[i].aux[3] == 0.0f,
+              "vertex %u carries %g %g", i, p.verts[i].v[9][3],
+              p.verts[i].aux[3]);
+    }
+    r300_draw_free(&p);
+}
+
+/* n vertices of zeros, in the captured state's immediate layout. */
+static bool build_zeros(unsigned n, const char **err)
+{
+    R300Arrays none = { 0 };
+    R300DrawPacket p;
+    uint32_t ndw = 1 + 12 * n;
+    uint32_t *d = calloc(ndw, sizeof(*d));
+    bool ok;
+
+    assert(d);
+    d[0] = (n << 16) | (3u << 4) | 4;           /* a triangle list */
+    ok = r300_draw_build(&st, &none, 0x35, d, ndw, rd, NULL, &p, err);
+    if (ok) {
+        r300_draw_free(&p);
+    }
+    free(d);
+    return ok;
+}
+
+/*
+ * Flow control lets a vertex program run for ever, and one draw holds 65535
+ * vertices: a draw ends when its program passes the step limit, and all
+ * its vertices together have a budget too.
+ */
+static void vertex_program_budget(void)
+{
+    const char *err = NULL;
+
+    load_state();
+    CHECK(r300_reg(&st, 0x22D0) == 0x00800C00, "the captured program changed");
+
+    /* FC0: JUMP from instruction 0 to instruction 0. */
+    r300_state_write(&st, 0x22DC, 1);
+    r300_state_write(&st, 0x2230, 0);
+    CHECK(!build_zeros(300, &err), "a program that never ends drew");
+    CHECK(err && strstr(err, "ran away"), "err %s", err ? err : "-");
+
+    /* FC0: LOOP 255 times over 1..8: 2041 steps a vertex, and it ends. */
+    r300_state_write(&st, 0x22DC, 2);
+    r300_state_write(&st, 0x2230, (255u << 8) | (8u << 16) | (1u << 24));
+    CHECK(build_zeros(3000, &err), "a long draw was refused: %s", err);
+    CHECK(!build_zeros(60000, &err), "122 million steps in one draw");
+}
+
 int main(void)
 {
+    vertex_unwritten_slots();
+    vertex_program_budget();
+
     R300Arrays none = { 0 };
     R300DrawPacket p;
     const char *err;

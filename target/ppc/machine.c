@@ -124,6 +124,7 @@ static int cpu_pre_save(void *opaque)
     CPUPPCState *env = &cpu->env;
     int i;
 
+    ppc_fpscr_sync(env);
     env->spr[SPR_LR] = env->lr;
     env->spr[SPR_CTR] = env->ctr;
     env->spr[SPR_XER] = cpu_read_xer(env);
@@ -185,6 +186,9 @@ static int cpu_post_load(void *opaque, int version_id)
     PowerPCCPU *cpu = opaque;
     CPUPPCState *env = &cpu->env;
     int i;
+
+    /* the FPSCR that came in is complete */
+    env->ff_pending = 0;
 
     /*
      * If we're operating in compat mode, we should be ok as long as

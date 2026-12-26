@@ -1,4 +1,6 @@
 /*
+ * SPDX-License-Identifier: MIT
+ *
  * R300 3D register names, generated from Mesa src/gallium/drivers/r300/r300_reg.h
  * (MIT license, Copyright 2000 ATI Technologies Inc. and contributors).
  * Only top-level register defines in 0x1C00..0x4FFF are included.

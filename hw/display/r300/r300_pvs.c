@@ -288,7 +288,9 @@ static void pvs_write(PVSCtx *c, const R300PVSDest *d, const float r[4])
         for (int i = 0; i < 4; i++) {
             if (mask & (1u << i)) {
                 float f = floorf(r[i]);
-                c->r.a0[i] = f < -256.0f ? -256 : f > 255.0f ? 255 : (int)f;
+                /* not-a-number fails both tests and must not reach (int) */
+                c->r.a0[i] = f >= 255.0f ? 255 : f <= -256.0f ? -256 :
+                             f == f ? (int)f : 0;
             }
         }
         return;
@@ -529,12 +531,13 @@ uint32_t r300_pvs_run(const R300PVSProgram *prog,
     R300PVSPrepared prepared;
 
     r300_pvs_prepare(&prepared, prog);
-    return r300_pvs_run_prepared(&prepared, in, out);
+    return r300_pvs_run_prepared(&prepared, in, out, NULL);
 }
 
 uint32_t r300_pvs_run_prepared(const R300PVSPrepared *prepared,
                              const float in[R300_PVS_NUM_INPUTS][4],
-                             float out[R300_PVS_NUM_OUTPUTS][4])
+                             float out[R300_PVS_NUM_OUTPUTS][4],
+                             uint32_t *total_steps)
 {
     PVSCtx c;
     const R300PVSProgram *prog = &prepared->prog;
@@ -561,13 +564,16 @@ uint32_t r300_pvs_run_prepared(const R300PVSPrepared *prepared,
 
     for (unsigned pc = prog->first_inst, next;
          pc <= prog->last_inst && pc < R300_PVS_MAX_INSTS; pc = next) {
-        if (++steps > 65536) {
+        if (++steps > R300_PVS_VERTEX_STEPS) {
             c.unsup |= R300_PVS_UNSUP_FLOW;     /* runaway loop */
             break;
         }
         pvs_exec(&c, &prepared->inst[pc]);
         next = prog->fc_opc ? pvs_flow(prog, &c, pc, loop, &nloop, jsr, &njsr)
                             : pc + 1;
+    }
+    if (total_steps) {
+        *total_steps += steps;
     }
     return c.unsup;
 }

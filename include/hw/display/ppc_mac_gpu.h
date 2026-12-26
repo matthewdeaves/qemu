@@ -1,10 +1,16 @@
 /*
- * PPC Mac GPU - ATI Radeon 9200 (RV280) compatible display device for QEMU
+ * ati-radeon-9700 and its parent device ppc-mac-gpu (Radeon 9200, RV280):
+ * PCI identities, register names and the device state
  *
- * Emulates enough of the RV280 register interface for Mac OS X Tiger/Leopard
- * ATI kext attachment and accelerated framebuffer operation.
+ * SPDX-License-Identifier: GPL-2.0-or-later
  *
- * Copyright (c) 2024
+ * Copyright (c) 2024 and later, the authors.  Upstream's notice reads
+ * "Copyright (c) 2024" and names no holder.  Authors, by the commits and
+ * the sources they come from:
+ *   Spartan0285 (PowerEmu, the RV280 card)
+ *   linuxkid473 (poweremu-qemu, the R300)
+ *   Steven Troughton-Smith
+ *   Matthew Deaves
  *
  * This work is licensed under the terms of the GNU GPL, version 2 or later.
  * See the COPYING file in the top-level directory.
@@ -46,14 +52,12 @@ struct R200Vertex;
 #define PPC_MAC_GPU_IO_SIZE            0x100    /* 256 bytes I/O */
 #define PPC_MAC_GPU_MMIO_SIZE          0x10000  /* 64 KB MMIO */
 
-/* qemu#7: internal scratch past the guest-visible end of the r300 zero-copy
- * Metal buffer, used to render a colour render target the guest placed in
- * GART/AGP (system) memory instead of local VRAM -- r300_to_vram() has no
- * notion of anything but the local VRAM window, so such a target used to be
- * silently dropped. 16 MB covers any render target up to 2048x2048x4Bpp
- * single-sample, comfortably past any real display resolution Tiger runs at
- * on this class of Mac. Never mapped into any BAR/MemoryRegion the guest can
- * reach -- see PPCMacGPUState.vram_alloc_size. */
+/*
+ * Scratch past the guest-visible end of the r300 zero-copy Metal buffer, to
+ * render a colour target the guest placed in GART/AGP memory. 16 MB holds
+ * 2048x2048 at 4 bytes, single-sample. No BAR reaches it
+ * (PPCMacGPUState.vram_alloc_size).
+ */
 #define R300_GART_RT_SCRATCH_SIZE      (16 * 1024 * 1024)
 
 /* ========================================================================
@@ -205,13 +209,9 @@ struct R200Vertex;
  * SRC_/DST_PITCH_OFFSET register" — treating it that way corrupts the first
  * frame of every window drag.
  */
-#define R200_GMC_SRC_PITCH_OFFSET_CNTL (1 << 0)
-#define R200_GMC_DST_PITCH_OFFSET_CNTL (1 << 1)
 /* Packet clip fields present (ATI radeon_reg.h): bit 2 = one SRC_SC_BOTTOM_RIGHT
  * dword, bit 3 = DST_SC_TOP_LEFT + DST_SC_BOTTOM_RIGHT dwords.  Bit 28 is
  * CLR_CMP_CNTL_DIS, which Apple's driver always sets. */
-#define R200_GMC_SRC_CLIPPING          (1 << 2)
-#define R200_GMC_DST_CLIPPING          (1 << 3)
 #define R200_GMC_CLR_CMP_CNTL_DIS      (1 << 28)
 
 #define R200_DP_BRUSH_FRGD_CLR        0x147C
@@ -230,12 +230,21 @@ struct R200Vertex;
 
 /* CP (command processor) - Phase 4 */
 #define R200_CP_ME_CNTL               0x0086
+/*
+ * Where AMD's R5xx acceleration guide has CP_ME_CNTL.  Bit 30 is ME_MODE, 1
+ * (the default) free running and 0 single step, bit 31 steps once.  Writes
+ * are only counted and logged so far.
+ */
+#define R300_CP_ME_CNTL               0x07D0
+#define R300_CP_ME_CNTL_ME_MODE       (1u << 30)
 #define R200_CP_RB_BASE                0x0700
 #define R200_CP_RB_CNTL               0x0704
 #define R200_CP_RB_RPTR_ADDR          0x070C
 #define R200_CP_RB_RPTR               0x0710
 #define R200_CP_RB_WPTR               0x0714
 #define R200_CP_RB_WPTR_DELAY         0x0718
+#define R200_CP_RB_RPTR_WR            0x071C   /* sets the read pointer */
+#define R200_CP_RB_CNTL_RPTR_WR_ENA   (1u << 31)     /* while this is set */
 #define R200_CP_CSQ_CNTL              0x0740
 /* 0x0770/0x0774 are SCRATCH_UMSK/SCRATCH_ADDR on R200 */
 #define R200_SCRATCH_UMSK             0x0770
@@ -401,7 +410,7 @@ struct R200Vertex;
 
 /* RBBM_STATUS bits */
 #define R200_RBBM_FIFOCNT_MASK         0x007F
-#define R200_RBBM_ACTIVE               (1 << 31)
+#define R200_RBBM_ACTIVE               (1u << 31)
 
 /* CRTC_STATUS bits */
 #define R200_CRTC_VBLANK_SAVE          (1 << 1)
@@ -628,11 +637,14 @@ typedef struct PPCMacGPUDisplayMode {
     bool crtc_ext;       /* true when CRTC extended mode active (kext) */
 } PPCMacGPUDisplayMode;
 
+#include "../../../hw/display/r300/r300_cp.h"
 #include "../../../hw/display/r300/r300_draw.h"
 
 #define TYPE_PPC_MAC_GPU "ppc-mac-gpu"
 #define TYPE_ATI_RADEON_9700 "ati-radeon-9700"
 OBJECT_DECLARE_SIMPLE_TYPE(PPCMacGPUState, PPC_MAC_GPU)
+
+#define PPC_MAC_GPU_BBM_HDR_DW 6
 
 struct PPCMacGPUState {
     /* Parent */
@@ -664,7 +676,7 @@ struct PPCMacGPUState {
     MemoryRegion vram_bar;      /* r300: BAR0 = aperture 0 (vram) + aperture 1 */
     MemoryRegion vram_ap1;      /* r300: aperture 1, byte-swapping view of vram */
     uint32_t r300_surf[32];     /* r300: SURFACE0..7 regs (0x0B00 + 4*i) */
-    MemoryRegion r300_watch;    /* $R300_SURFWATCH: logs CPU access to surface 0 */
+    MemoryRegion r300_watch;    /* $PPCMAC_R300_SURFWATCH: logs CPU access to surface 0 */
     bool r300_watch_on;
     uint32_t r300_watch_base, r300_watch_logged;
     MemoryRegion io;            /* BAR1: I/O register alias */
@@ -682,7 +694,7 @@ struct PPCMacGPUState {
     bool r300;                  /* ati-radeon-9700: R300 instead of RV280 */
     struct R300State *r3;       /* R300 3D register file (r300 only) */
     struct R300Arrays r3_arrays;    /* last 3D_LOAD_VBPNTR */
-    FILE *r3_dump;              /* $R300_DUMP: state dumps at draws */
+    FILE *r3_dump;              /* $PPCMAC_R300_DUMP: state dumps at draws */
     uint32_t r3_trace_lines;    /* register trace after the first draw */
     uint32_t r300_src_swap;     /* 0x15D4: 2D upload source endian swap */
     bool r3_zpass_active;       /* ZB_ZPASS_DATA written, count Z-pass samples */
@@ -699,13 +711,12 @@ struct PPCMacGPUState {
     uint32_t r300_aic_pt_base;  /* PCI GART table base (0x0AB0) */
     uint32_t vram_size_mb;      /* VRAM size in megabytes */
     uint64_t vram_size;         /* VRAM size in bytes (computed) */
-    /* Physical size of the host allocation backing s->vram: vram_size plus
-     * R300_GART_RT_SCRATCH_SIZE of internal scratch past the guest-visible
-     * end, on the r300 zero-copy Metal path (qemu#7). Never exposed to the
-     * guest through any BAR/MemoryRegion -- only used as the vram_size
-     * bound passed to the renderer's draw_r300, so a GART-redirected
-     * render target's linear-view offset (== vram_size) passes its bounds
-     * check. Equals vram_size everywhere else. */
+    /*
+     * Size of the host allocation behind s->vram: vram_size plus, on the
+     * r300 zero-copy Metal path, R300_GART_RT_SCRATCH_SIZE that no BAR
+     * reaches. Only draw_r300 is given it, as its bound. Equals vram_size
+     * elsewhere.
+     */
     uint64_t vram_alloc_size;
     /* Per 4 KB page of VRAM, the generation of the last write seen through
      * the dirty log (r300_vram_write_gen); vram_gen is the newest. */
@@ -837,23 +848,17 @@ struct PPCMacGPUState {
      */
     uint32_t r300_shadow[0x5000 / 4];
 
+    /* The command processor's staged packets and depth (r300_cp.h) */
+    R300CP cp;
+
     /*
-     * qemu#1: a ring packet deferred because it exceeds the ring's own
-     * usable capacity (ring_size_dw - 1) is staged here rather than left
-     * on the ring, so RPTR can still advance and free that space -- see
-     * ppc_mac_gpu_process_ring_buffer(). A PM4 header caps a single
-     * packet at 16385 dwords (type 0/3's 14-bit count field), so this
-     * can never need more room than that; ring_stage_len is 0 whenever
-     * nothing is staged. Fixed-size and included in the VMState buffer
-     * pattern already used for r300_shadow/hwc_pix/tiled_surfaces above,
-     * not a separate heap allocation: it must survive device reset (a
-     * guest reboot must not resume a stale partial packet from a prior
-     * boot) and save/restore (the source side has already acknowledged
-     * these dwords as consumed from the ring; losing them on restore
-     * would silently drop real guest commands).
+     * The control word, pitch/offsets and clip of the last CNTL_BITBLT_MULTI,
+     * which the header-less BITBLT_MULTI (0x1B) takes over.  The window
+     * server relies on it from one buffer to the next, so it is state of the
+     * card: cleared by reset, carried by a snapshot.
      */
-    uint32_t ring_stage_dw[16384];
-    uint32_t ring_stage_len;
+    uint32_t bbm_hdr[PPC_MAC_GPU_BBM_HDR_DW];
+    uint32_t bbm_hdr_n;
 
     /* Hardware cursor (patched qemu_vga.ndrv, MMIO BAR + 0xFF00) */
     uint32_t hwc_pix[64 * 64];

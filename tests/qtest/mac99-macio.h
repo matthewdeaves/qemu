@@ -9,6 +9,7 @@
 
 #include "qemu/bswap.h"
 #include "libqtest.h"
+#include "mac99-g4.h"
 
 /* Config space of the Uni-North PCI bus that mac-io sits on. */
 #define UNIN_CFG_ADDR   0xf2800000u

@@ -10,7 +10,8 @@ static inline MTLCompileOptions *r300_metal_vertex_options(void)
     MTLCompileOptions *options = [[MTLCompileOptions alloc] init];
     if (@available(macOS 15.0, *)) {
         options.mathMode = MTLMathModeSafe;
-        options.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
+        options.mathFloatingPointFunctions =
+            MTLMathFloatingPointFunctionsPrecise;
     } else {
         options.fastMathEnabled = NO;
     }

@@ -311,7 +311,7 @@ static void save_user_regs(CPUPPCState *env, struct target_mcontext *frame)
             uint64_t *fpr = cpu_fpr_ptr(env, i);
             __put_user(*fpr, &frame->mc_fregs[i]);
         }
-        __put_user((uint64_t) env->fpscr, &frame->mc_fregs[32]);
+        __put_user((uint64_t) ppc_fpscr_value(env), &frame->mc_fregs[32]);
     }
 
 #if !defined(TARGET_PPC64)
@@ -462,6 +462,7 @@ void setup_frame(int sig, struct target_sigaction *ka,
 
     /* Turn off all fp exceptions.  */
     env->fpscr = 0;
+    env->ff_pending = 0;
 
     /* Create a stack frame for the caller of the handler.  */
     newsp = frame_addr - SIGNAL_FRAMESIZE;
@@ -535,6 +536,7 @@ void setup_rt_frame(int sig, struct target_sigaction *ka,
 
     /* Turn off all fp exceptions.  */
     env->fpscr = 0;
+    env->ff_pending = 0;
 
     /* Create a stack frame for the caller of the handler.  */
     newsp = rt_sf_addr - (SIGNAL_FRAMESIZE + RT_SIGFRAME_ADJUST);

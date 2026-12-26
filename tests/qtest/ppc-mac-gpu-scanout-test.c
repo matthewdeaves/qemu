@@ -7,16 +7,8 @@
  */
 
 #include "qemu/osdep.h"
-#include "qemu/units.h"
 #include "qemu/bswap.h"
-#include "libqtest.h"
-
-#define UNIN_CFG_ADDR   0xf2800000u
-#define UNIN_CFG_DATA   0xf2c00000u
-
-#define VRAM_BASE       0x84000000u
-#define MMIO_BASE       0x88000000u
-#define VRAM_SIZE       (8 * MiB)
+#include "ppc-mac-gpu-qtest.h"
 
 #define CRTC_GEN_CNTL        0x0050
 #define CRTC_H_TOTAL_DISP    0x0200
@@ -34,46 +26,6 @@
 #define CRTC_ON         ((1u << 25) | (1u << 24))
 #define PIX_8BPP        (2u << 8)
 #define PIX_32BPP       (6u << 8)
-
-/* PCI and these registers are little-endian; qtest is in target order. */
-static void le_writel(QTestState *qts, uint32_t addr, uint32_t val)
-{
-    qtest_writel(qts, addr, bswap32(val));
-}
-
-static uint32_t le_readl(QTestState *qts, uint32_t addr)
-{
-    return bswap32(qtest_readl(qts, addr));
-}
-
-static void cfg_write(QTestState *qts, int devfn, int reg, uint32_t val)
-{
-    le_writel(qts, UNIN_CFG_ADDR, 0x80000000u | devfn << 8 | reg);
-    le_writel(qts, UNIN_CFG_DATA, val);
-}
-
-static void reg_write(QTestState *qts, uint32_t reg, uint32_t val)
-{
-    le_writel(qts, MMIO_BASE + reg, val);
-}
-
-static QTestState *start(void)
-{
-    QTestState *qts = qtest_init("-M mac99 -vga none "
-                                 "-device ppc-mac-gpu,vgamem_mb=8");
-    int devfn;
-
-    for (devfn = 0; devfn < 256; devfn += 8) {
-        le_writel(qts, UNIN_CFG_ADDR, 0x80000000u | devfn << 8);
-        if ((le_readl(qts, UNIN_CFG_DATA) & 0xffff) == 0x1002) {
-            cfg_write(qts, devfn, 0x10, VRAM_BASE);     /* BAR 0 */
-            cfg_write(qts, devfn, 0x18, MMIO_BASE);     /* BAR 2 */
-            cfg_write(qts, devfn, 0x04, 0x6);
-            return qts;
-        }
-    }
-    g_assert_not_reached();
-}
 
 static void set_mode(QTestState *qts, unsigned w, unsigned h, uint32_t pix,
                      uint32_t pitch_pixels, uint32_t offset)

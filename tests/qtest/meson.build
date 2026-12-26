@@ -1,4 +1,5 @@
 slow_qtests = {
+  'ppc-mac-gpu-cp-test' : 600,
   'ahci-test': 150,
   'aspeed_smc-test': 360,
   'bios-tables-test' : 910,
@@ -191,7 +192,7 @@ qtests_ppc = \
   (config_all_accel.has_key('CONFIG_TCG') ? ['prom-env-test'] : []) +                              \
   (config_all_accel.has_key('CONFIG_TCG') ? ['boot-serial-test'] : []) +                           \
   (config_all_devices.has_key('CONFIG_MAC_NEWWORLD') ? ['openpic-macio-test'] : []) +        \
-  (config_all_devices.has_key('CONFIG_PPC_MAC_GPU') ? ['ppc-mac-gpu-scanout-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_PPC_MAC_GPU') ? ['ppc-mac-gpu-cp-test', 'ppc-mac-gpu-load-test', 'ppc-mac-gpu-scanout-test', 'ppc-mac-gpu-state-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SCREAMER') ? ['screamer-test'] : []) +                 \
   (config_all_accel.has_key('CONFIG_TCG') ? ['ppc-bat-test'] : []) +                               \
   ['boot-order-test']
@@ -514,6 +515,8 @@ foreach dir : target_dirs
   endif
 
   qtest_env.set('PYTHON', python.full_path())
+  # ppc-mac-gpu-cp-test reads a register dump beside tests/r300
+  qtest_env.set('G_TEST_SRCDIR', meson.current_source_dir())
 
   foreach test : target_qtests
     # Executables are shared across targets, declare them only the first time we

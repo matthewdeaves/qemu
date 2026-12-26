@@ -578,6 +578,7 @@ void DBDMA_register_channel(void *dbdma, int nchan, qemu_irq irq,
     ch->rw = rw;
     ch->flush = flush;
     ch->io.opaque = opaque;
+    ch->io.dma_end = dbdma_end;     /* needed by a transfer loaded in flight */
 }
 
 static void dbdma_control_write(DBDMA_channel *ch)

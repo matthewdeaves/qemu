@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Build vmx_test.c as a raw mac99 firmware image, run it, report results.
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Build vmx_test.c for a bare mac99, run it, report results.
 
 usage: run.py [--diff] [path/to/qemu-system-ppc]
 
-With --diff the image also runs twice, PPC_VMX_HOST=1 and =0, and the exact
+With --diff the image also runs twice, PPCMAC_VMX_HOST=1 and =0, and the exact
 output hashes of the float ops must agree (old helpers are the oracle).
 
 Needs Homebrew llvm (clang with the PowerPC target) and lld.
@@ -12,6 +13,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +28,8 @@ DIFF_OPS = ['vaddfp', 'vsubfp', 'vmaxfp', 'vminfp', 'vmaddfp', 'vnmsubfp',
             'vrefp', 'vrsqrtefp', 'vcfsx', 'vcfux', 'vctsxs', 'vctuxs']
 HASHES = 0x11000
 RESULTS = 0x10000
+BEAT = RESULTS + 0x7fc
+FAULT = 0x3000              # see start.S
 OPS = """vperm vperm(d=a) vperm(d=c) vperm(a=b) vsldoi vsldoi(d=b)
 vmrghb vmrghh vmrghw vmrglb vmrglh vmrglw
 vpkuhum vpkuwum vpkuhus vpkuwus vpkshus vpkswus vpkshss vpkswss
@@ -62,9 +66,18 @@ def build(out):
     elf = os.path.join(out, 'vmx_test.elf')
     subprocess.check_call([tool('ld.lld'), '-T', os.path.join(HERE, 'link.ld'),
                            '-o', elf] + objs)
-    img = os.path.join(out, 'vmx_test.bin')
-    subprocess.check_call([tool('llvm-objcopy'), '-O', 'binary', elf, img])
-    return img
+    return elf
+
+
+def boot_args(out, elf):
+    """QEMU's arguments to run elf from RAM.  It cannot run from the boot ROM:
+    mac99 has its NVRAM at 0xfff04000, over whatever an image has there."""
+    # reset enters at 0xfff00100: lis r3,0x10; mtctr r3; bctr
+    jump = os.path.join(out, 'jump.bin')
+    with open(jump, 'wb') as f:
+        f.write(bytes(0x100) +
+                struct.pack('>III', 0x3c600010, 0x7c6903a6, 0x4e800420))
+    return ['-bios', jump, '-device', f'loader,file={elf}']
 
 
 class Monitor:
@@ -93,7 +106,32 @@ class Monitor:
 
     def words(self, addr, n):
         out = self.cmd(f'xp /{n}wx {addr:#x}')
-        return [int(x, 16) for x in re.findall(r'0x([0-9a-f]{8})(?!:)', out)][:n]
+        # only what follows a line's address: the command's echo has one too
+        lines = out.splitlines()
+        data = ' '.join(l.split(':', 1)[1] for l in lines if ':' in l)
+        return [int(x, 16) for x in re.findall(r'0x([0-9a-f]{8})', data)][:n]
+
+
+def wait_for(mon, done, magic, beat, silence=60):
+    """Wait for the image to finish.  A slow host may take as long as it
+    likes, as long as the image's count of work keeps going up.  An exception
+    ends it at once: start.S records the first one."""
+    last, since = None, time.monotonic()
+    while mon.words(done, 1) != [magic]:
+        now = mon.words(beat, 1)
+        rec = mon.words(FAULT, 5)
+        if rec[0] == 0x46415554:
+            _, vector, srr0, srr1, lr = rec
+            code = ' '.join(f'{w:08x}' for w in mon.words(srr0 - 8, 4))
+            sys.exit(f'test faulted: vector {vector:#x} SRR0 {srr0:08x} '
+                     f'SRR1 {srr1:08x} LR {lr:08x}, count {now}\n'
+                     f'code at SRR0-8: {code}')
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since > silence:
+            sys.exit(f'test did not finish: no progress in {silence} s '
+                     f'(count {now})\n{mon.cmd("info registers")}')
+        time.sleep(0.25)
 
 
 def run_image(img, out, host=None):
@@ -103,19 +141,15 @@ def run_image(img, out, host=None):
         os.unlink(sock)
     env = dict(os.environ)
     if host is not None:
-        env['PPC_VMX_HOST'] = host
+        env['PPCMAC_VMX_HOST'] = host
     q = subprocess.Popen([QEMU, '-M', 'mac99', '-cpu', '7450', '-m', '64',
-                          '-bios', img, '-display', 'none', '-serial', 'none',
+                          *boot_args(out, img), '-display', 'none',
+                          '-serial', 'none', '-audio', 'none',
                           '-monitor', f'unix:{sock},server=on,wait=off'],
                          stdout=subprocess.DEVNULL, env=env)
     try:
         mon = Monitor(sock)
-        for _ in range(600):
-            if mon.words(RESULTS, 1) == [0x564d5854]:
-                break
-            time.sleep(0.25)
-        else:
-            sys.exit('test did not finish')
+        wait_for(mon, RESULTS, 0x564d5854, BEAT)
         head = mon.words(RESULTS, 3 + len(OPS))
         checks, fails = head[1], head[2]
         for name, n in zip(OPS, head[3:]):
@@ -143,7 +177,7 @@ def main():
     img = build(out)
     fails, hashes = run_image(img, out)
     if DIFF:
-        print('-- again with PPC_VMX_HOST=0 (old helpers)')
+        print('-- again with PPCMAC_VMX_HOST=0 (old helpers)')
         _, old = run_image(img, out, '0')
         n = len(DIFF_OPS)
         for i, (new_h, old_h) in enumerate(zip(hashes, old)):

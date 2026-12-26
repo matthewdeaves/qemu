@@ -1488,6 +1488,27 @@ typedef struct R300USEntry {
 #define R300_US_BUCKETS 1024
 static R300USEntry *us_cache[R300_US_BUCKETS];
 static uint32_t us_cache_ids;
+static unsigned us_cache_n;
+
+unsigned r300_us_cache_entries(void)
+{
+    return us_cache_n;
+}
+
+/* Ids keep counting up, so nothing keyed by an old one is mistaken. */
+static void us_cache_flush(void)
+{
+    for (unsigned i = 0; i < R300_US_BUCKETS; i++) {
+        while (us_cache[i]) {
+            R300USEntry *e = us_cache[i];
+
+            us_cache[i] = e->next;
+            free(e->msl);
+            free(e);
+        }
+    }
+    us_cache_n = 0;
+}
 
 static void us_key(R300USKey *k, const R300State *st, const R300FSDesc *desc)
 {
@@ -1497,7 +1518,8 @@ static void us_key(R300USKey *k, const R300State *st, const R300FSDesc *desc)
     for (unsigned i = 0; i < 4; i++) {
         k->code_addr[i] = r300_reg(st, US_CODE_ADDR_0 + 4 * i);
         k->out_fmt[i] = r300_reg(st, US_OUT_FMT_0 + 4 * i);
-        k->colorpitch[i] = r300_reg(st, RB3D_COLORPITCH0 + 4 * i);
+        /* format and endian swap; not the pitch or the tiling */
+        k->colorpitch[i] = r300_reg(st, RB3D_COLORPITCH0 + 4 * i) & 0x01F80000;
     }
     for (unsigned i = 0; i < R300_US_MAX_TEX; i++) {
         k->tex_inst[i] = r300_reg(st, US_TEX_INST_0 + 4 * i);
@@ -1515,8 +1537,8 @@ static void us_key(R300USKey *k, const R300State *st, const R300FSDesc *desc)
         /* only the endian swap of the offset reaches the text */
         k->tx_swap[u] = r300_reg(st, TX_OFFSET_0 + 4 * u) & 3;
     }
-    k->cctl = r300_reg(st, RB3D_CCTL);
-    k->clip_cntl = r300_reg(st, VAP_CLIP_CNTL);
+    k->cctl = r300_reg(st, RB3D_CCTL) & 0x60;              /* multiwrites */
+    k->clip_cntl = r300_reg(st, VAP_CLIP_CNTL) & 0x3F;      /* user planes */
     k->desc = *desc;
 }
 
@@ -1572,6 +1594,10 @@ const char *r300_us_msl_cached(const R300State *st, const R300FSDesc *desc,
     e->key = key;
     e->msl = msl;
     e->id = ++us_cache_ids;
+    if (us_cache_n >= R300_US_CACHE_MAX) {
+        us_cache_flush();
+    }
+    us_cache_n++;
     e->ow_ar = strstr(msl, "ow = ar") != NULL;
     e->next = *bucket;
     *bucket = e;

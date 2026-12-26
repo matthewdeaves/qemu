@@ -162,4 +162,7 @@ config MAC_PVG_PCI
 config PPC_MAC_GPU
     bool
     default y if PCI_DEVICES
-    depends on PCI
+    # reads the AGP GART base from the Uni-North bridge
+    depends on PCI && UNIN_PCI
+    select BITBANG_I2C
+    select DDC
