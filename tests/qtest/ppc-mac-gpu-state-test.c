@@ -226,7 +226,7 @@ static uint32_t blit_without_header(QTestState *qts)
 
 enum { BY_HEIGHT_WIDTH, BY_WIDTH_HEIGHT, BY_PACKET };
 
-/* Copy w x 1 pixels from src to the start of dst, through one of three doors. */
+/* Copy w x 1 pixels from src to the start of dst, by one of three ways. */
 static void copy_row(QTestState *qts, int how, unsigned dt, uint32_t src,
                      uint32_t dst, unsigned w)
 {

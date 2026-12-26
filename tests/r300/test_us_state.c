@@ -104,8 +104,8 @@ static void textures(void)
                      "    t[26] = r300_tex(tex%u, smp%u, u, %u, t[21], %s, 0u);\n",
                      u, u, u, bias[op]);
             HAS(s, want);
-            snprintf(want, sizeof(want), "texture2d<float> tex%u [[texture(%u)]]",
-                     u, u);
+            snprintf(want, sizeof(want),
+                     "texture2d<float> tex%u [[texture(%u)]]", u, u);
             HAS(s, want);
             free(s);
         }
@@ -140,8 +140,8 @@ static void textures(void)
                          "0x%xu, %uu, %uu, 0x%xu, %s);\n", u, u, fmt,
                          raw_bpp[i], swap, filt, sign ? "true" : "false");
                 HAS(s, want);
-                snprintf(want, sizeof(want), "texture2d<uint> tex%u [[texture(%u)]]",
-                         u, u);
+                snprintf(want, sizeof(want),
+                         "texture2d<uint> tex%u [[texture(%u)]]", u, u);
                 HAS(s, want);
                 free(s);
             }
@@ -363,7 +363,8 @@ static void views(void)
             unsigned c = cf & 15, o = of & 31, bpp = 99;
             unsigned want_bpp = c == 9 ? 1 : c == 3 || c == 4 || c == 13 ||
                                 c == 15 ? 2 : c == 10 ? 8 : c == 7 ? 16 : 4;
-            uint32_t want = c == 9 ? R300_RTV_R8U : want_bpp == 2 ? R300_RTV_R16U
+            uint32_t want = c == 9 ? R300_RTV_R8U
+                : want_bpp == 2 ? R300_RTV_R16U
                 : c == 6 ? (o <= 2 ? R300_RTV_RGBA8 : R300_RTV_R32U)
                 : c == 10 ? R300_RTV_RG32U : c == 7 ? R300_RTV_RGBA32U
                 : R300_RTV_NONE;
