@@ -594,6 +594,30 @@ static void cache(void)
     }
     assert(id[0] != id[1]);
 
+    /* whichever bit of these changes, the cached text is the translated one */
+    static const uint32_t part[] = { RB3D_COLORPITCH0, RB3D_CCTL,
+                                     VAP_CLIP_CNTL };
+    for (unsigned r = 0; r < 3; r++) {
+        for (unsigned b = 0; b < 32; b++) {
+            change(part[r], 1u << b);
+        }
+    }
+
+    /* a pitch, a tile bit or another clip control is the same program */
+    reset();
+    wr(US_CODE_ADDR_0 + 12, node(0, 1, 0, 1));
+    assert(r300_us_msl_cached(&st, &desc, &again, &ow, &err));
+    unsigned entries = r300_us_cache_entries();
+    for (unsigned i = 1; i < 64; i++) {
+        uint32_t first = again;
+        wr(RB3D_COLORPITCH0, (r300_reg(&st, RB3D_COLORPITCH0) & ~0x3FFEu) |
+                             (i * 64));
+        wr(RB3D_CCTL, i << 8);
+        wr(VAP_CLIP_CNTL, i << 16);
+        assert(r300_us_msl_cached(&st, &desc, &again, &ow, &err));
+        assert(again == first && r300_us_cache_entries() == entries);
+    }
+
     /* a full cache is emptied, and translates again */
     for (unsigned i = 0; r300_us_cache_entries() < R300_US_CACHE_MAX; i++) {
         desc.route[i % 8] = i / 8 % 10;

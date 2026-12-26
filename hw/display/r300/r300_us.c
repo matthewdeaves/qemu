@@ -1518,7 +1518,8 @@ static void us_key(R300USKey *k, const R300State *st, const R300FSDesc *desc)
     for (unsigned i = 0; i < 4; i++) {
         k->code_addr[i] = r300_reg(st, US_CODE_ADDR_0 + 4 * i);
         k->out_fmt[i] = r300_reg(st, US_OUT_FMT_0 + 4 * i);
-        k->colorpitch[i] = r300_reg(st, RB3D_COLORPITCH0 + 4 * i);
+        /* format and endian swap; not the pitch or the tiling */
+        k->colorpitch[i] = r300_reg(st, RB3D_COLORPITCH0 + 4 * i) & 0x01F80000;
     }
     for (unsigned i = 0; i < R300_US_MAX_TEX; i++) {
         k->tex_inst[i] = r300_reg(st, US_TEX_INST_0 + 4 * i);
@@ -1536,8 +1537,8 @@ static void us_key(R300USKey *k, const R300State *st, const R300FSDesc *desc)
         /* only the endian swap of the offset reaches the text */
         k->tx_swap[u] = r300_reg(st, TX_OFFSET_0 + 4 * u) & 3;
     }
-    k->cctl = r300_reg(st, RB3D_CCTL);
-    k->clip_cntl = r300_reg(st, VAP_CLIP_CNTL);
+    k->cctl = r300_reg(st, RB3D_CCTL) & 0x60;              /* multiwrites */
+    k->clip_cntl = r300_reg(st, VAP_CLIP_CNTL) & 0x3F;      /* user planes */
     k->desc = *desc;
 }
 
