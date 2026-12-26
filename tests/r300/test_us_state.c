@@ -253,13 +253,13 @@ static void nodes(void)
         wr(US_CONFIG, 1u << 3);
         wr(US_CODE_ADDR_0 + 12, node(0, 1, 31, 1 + over));
         s = r300_us_to_msl(&st, &desc, &err);
-        assert(over ? !s && !strcmp(err, past) : s && !err);
+        assert(over ? !s && err && !strcmp(err, past) : s && !err);
         free(s);
 
         reset();
         wr(US_CODE_ADDR_0 + 12, node(63, 1 + over, 0, 1));
         s = r300_us_to_msl(&st, &desc, &err);
-        assert(over ? !s && !strcmp(err, past) : s && !err);
+        assert(over ? !s && err && !strcmp(err, past) : s && !err);
         free(s);
         /* and its targets are counted without reading past the end */
         assert(r300_us_num_targets(&st) == 1);

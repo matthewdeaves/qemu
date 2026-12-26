@@ -4900,7 +4900,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
         if (src_is_gart) {
             /* Source is in GART-mapped system RAM (always linear).
              * Write to VRAM destination via MC helper (handles tiling). */
-            g_autofree BlitSrc *cache = g_new(BlitSrc, 1);
+            g_autofree BlitSrc *cache = g_new0(BlitSrc, 1);
 
             cache->page = UINT32_MAX;
             for (uint32_t row = 0; row < blit_h; row++) {
@@ -8471,7 +8471,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                         if (bbm_src_gart || bbm_src_agp) {
                             /* Source in GART/AGP: read from system RAM,
                              * write to VRAM via MC helper. */
-                            g_autofree BlitSrc *cache = g_new(BlitSrc, 1);
+                            g_autofree BlitSrc *cache = g_new0(BlitSrc, 1);
 
                             cache->page = UINT32_MAX;
                             for (uint32_t row = 0; row < blit_h; row++) {
