@@ -39,7 +39,8 @@ SOURCES = ['r300_state.c', 'r300_pvs.c', 'r300_us.c', 'r300_draw.c',
 TESTS = ['test_pvs', 'test_us', 'test_pm4_framing', 'test_us_alu',
          'test_pvs_ref', 'test_state_ports', 'test_draw', 'test_features',
          'test_upload', 'test_clear', 'test_vs_build', 'test_writeback',
-         'test_panther_resolve', 'test_limits', 'test_cache', 'test_cp_walk']
+         'test_panther_resolve', 'test_limits', 'test_cache', 'test_cp_walk',
+         'test_us_state']
 # What a program is there to test; the other sources are linked without
 # mutants, which spares running those it would never reach.  Not listed: all.
 TESTS_OF = {
@@ -47,6 +48,7 @@ TESTS_OF = {
     'test_pvs_ref': ['r300_pvs.c'],
     'test_us': ['r300_us.c', 'r300_state.c'],
     'test_us_alu': ['r300_us.c', 'r300_state.c'],
+    'test_us_state': ['r300_us.c', 'r300_state.c'],
     'test_pm4_framing': [],
     'test_cp_walk': ['r300_cp.c'],
 }
