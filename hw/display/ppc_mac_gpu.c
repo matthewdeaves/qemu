@@ -1264,6 +1264,58 @@ static void ppc_mac_gpu_bswap_line32(uint32_t *dst, const uint32_t *src,
 
 static void r300_vram_fold(PPCMacGPUState *s);
 
+/* every so many refreshes the whole frame, in case a write left no mark */
+#define SCANOUT_FULL_EVERY 32
+
+/* Has VRAM [addr, addr + len) been written since generation gen? */
+static bool vram_written_since(PPCMacGPUState *s, uint64_t addr, uint64_t len,
+                               uint32_t gen)
+{
+    ram_addr_t ram = memory_region_get_ram_addr(&s->vram);
+
+    for (uint64_t p = addr >> 12; p <= (addr + len - 1) >> 12; p++) {
+        if (s->vram_page_gen[p] > gen ||
+            physical_memory_get_dirty_flag(ram + (p << 12),
+                                           DIRTY_MEMORY_VGA)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/*
+ * Swap the 32 bpp frame into the shadow buffer: the rows written since the
+ * last time, or with 'full' all of them.  Follows r300_vram_fold().
+ */
+static void ppc_mac_gpu_scanout32(PPCMacGPUState *s, const uint8_t *vram,
+                                  bool full)
+{
+    uint32_t width = s->disp.width, stride = s->disp.stride;
+    int first = -1, last = 0;
+
+    full |= s->disp.offset != s->scanout_offset ||
+            ++s->scanout_count % SCANOUT_FULL_EVERY == 0;
+    for (int y = 0; y < (int)s->disp.height; y++) {
+        uint64_t row = (uint64_t)(stride / 4 * 4) * y;
+
+        if (!full &&
+            !vram_written_since(s, s->disp.offset + row, (uint64_t)width * 4,
+                                s->scanout_gen)) {
+            continue;
+        }
+        ppc_mac_gpu_bswap_line32((uint32_t *)(s->shadow_buf + row),
+                                 (const uint32_t *)(vram + s->disp.offset +
+                                                    row), width);
+        first = first < 0 ? y : first;
+        last = y;
+    }
+    s->scanout_gen = s->vram_gen;
+    s->scanout_offset = s->disp.offset;
+    if (first >= 0) {
+        qemu_console_update(s->con, 0, first, width, last - first + 1);
+    }
+}
+
 static void ppc_mac_gpu_display_update(void *opaque)
 {
     PPCMacGPUState *s = opaque;
@@ -1550,9 +1602,13 @@ static void ppc_mac_gpu_display_update(void *opaque)
      * megabytes of pointless copying per flip.  Contents reach the UI
      * through dpy_gfx_update below.
      */
+    /* what was marked invalid is drawn again whole */
+    bool full = mode_changed || s->display_invalid;
+
     if (mode_changed || width != s->surface_width ||
         height != s->surface_height || stride != s->surface_stride ||
         s->shadow_buf != s->surface_data) {
+        full = true;                /* a new surface starts empty */
         s->display_invalid = false;
         s->surface_width = width;
         s->surface_height = height;
@@ -1667,17 +1723,7 @@ static void ppc_mac_gpu_display_update(void *opaque)
     }
 
     /* Bswap copy: VRAM (BE) → shadow buffer (LE) */
-    const uint32_t *src = (const uint32_t *)(vram_ptr + s->disp.offset);
-    uint32_t *dst = (uint32_t *)s->shadow_buf;
-    uint32_t stride_u32 = stride / 4;
-    int y;
-    for (y = 0; y < (int)height; y++) {
-        ppc_mac_gpu_bswap_line32(dst + y * stride_u32,
-                                  src + y * stride_u32,
-                                  width);
-    }
-
-    qemu_console_update_full(s->con);
+    ppc_mac_gpu_scanout32(s, vram_ptr, full);
 }
 
 static bool ppc_mac_gpu_gfx_update(void *opaque)

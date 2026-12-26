@@ -64,7 +64,7 @@ test('test_msaa_size',
 host_cc = ' '.join(cc.cmd_array())
 foreach name : ['test_cp_reads', 'test_gart_rt', 'test_pm4_dump', 'test_xlat',
                 'test_texview_bounds', 'test_debug_switches',
-                'test_vram_fold']
+                'test_vram_fold', 'test_scanout_rows']
   test(name, python, args: files(name + '.py'), env: {'CC': host_cc},
        suite: ['unit', 'r300'])
 endforeach

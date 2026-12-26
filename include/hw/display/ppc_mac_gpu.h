@@ -779,6 +779,9 @@ struct PPCMacGPUState {
     uint32_t surface_width, surface_height, surface_stride;
     void *surface_data;
     uint32_t shadow_buf_size;
+    uint32_t scanout_gen;       /* vram_gen when the frame was last swapped */
+    uint32_t scanout_offset;
+    uint32_t scanout_count;
 
     /* Compositor-direct display: instead of reading the framebuffer
      * (which may have gaps during drag due to missing screen-to-screen

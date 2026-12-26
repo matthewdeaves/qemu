@@ -94,11 +94,62 @@ static void test_blit_pitch(void)
     qtest_quit(qts);
 }
 
+/* The red, green and blue of pixel (x, y) of a 640x480 screendump. */
+static uint32_t shown(QTestState *qts, unsigned x, unsigned y)
+{
+    g_autofree char *path = NULL, *data = NULL;
+    int fd = g_file_open_tmp("scanout-XXXXXX.ppm", &path, NULL);
+    const char *head = "P6\n640 480\n255\n";
+    const uint8_t *p;
+    gsize len;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'screendump',"
+                             "  'arguments': { 'filename': %s } }", path);
+    g_assert(g_file_get_contents(path, &data, &len, NULL));
+    unlink(path);
+    g_assert_cmpuint(len, ==, strlen(head) + 640 * 480 * 3);
+    g_assert(g_str_has_prefix(data, head));
+    p = (const uint8_t *)data + strlen(head) + (y * 640 + x) * 3;
+    return p[0] << 16 | p[1] << 8 | p[2];
+}
+
+/*
+ * A refresh swaps only what was written: what is shown must still follow
+ * the guest, row by row and across a page flip.
+ */
+static void test_changed_rows(void)
+{
+    QTestState *qts = start();
+    const uint32_t row = 640 * 4, frame = row * 480;
+
+    set_mode(qts, 640, 480, PIX_32BPP, 640, 0);
+    qtest_memset(qts, VRAM_BASE, 0, 2 * frame);
+    qtest_writel(qts, VRAM_BASE + 10 * row, 0x112233);
+    g_assert_cmphex(shown(qts, 0, 10), ==, 0x112233);
+
+    qtest_writel(qts, VRAM_BASE + 400 * row + 4, 0x445566);
+    g_assert_cmphex(shown(qts, 1, 400), ==, 0x445566);
+    g_assert_cmphex(shown(qts, 0, 10), ==, 0x112233);
+    qtest_writel(qts, VRAM_BASE + 10 * row, 0x778899);
+    g_assert_cmphex(shown(qts, 0, 10), ==, 0x778899);
+
+    qtest_writel(qts, VRAM_BASE + frame, 0xabcdef);
+    reg_write(qts, CRTC_OFFSET, frame);
+    g_assert_cmphex(shown(qts, 0, 0), ==, 0xabcdef);
+    g_assert_cmphex(shown(qts, 0, 10), ==, 0);
+    reg_write(qts, CRTC_OFFSET, 0);
+    g_assert_cmphex(shown(qts, 0, 10), ==, 0x778899);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("ppc-mac-gpu/scanout/crtc-pitch", test_crtc_pitch);
     qtest_add_func("ppc-mac-gpu/scanout/8bpp-tail", test_8bpp_tail);
     qtest_add_func("ppc-mac-gpu/scanout/blit-pitch", test_blit_pitch);
+    qtest_add_func("ppc-mac-gpu/scanout/changed-rows", test_changed_rows);
     return g_test_run();
 }
