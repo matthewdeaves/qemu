@@ -90,6 +90,8 @@ Without the card, on any host: replace the lines from `-vga none` to
 
 `-device help` also lists `ppc-mac-gpu`, the Radeon 9200 (RV280) model the
 9700 is built on. It is not supported; use `ati-radeon-9700`.
+The 9700 runs that model's code, so its log lines start `ppc-mac-gpu`, with
+`r200` for the RV280's 3D engine or `r300` for the 9700's.
 
 | Property | Default | Meaning |
 |---|---|---|
