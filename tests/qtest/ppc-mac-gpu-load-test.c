@@ -14,7 +14,7 @@
 #define HWC_BASE            0xff00
 #define HWC_SIZE_REG        (HWC_BASE + 0x00)
 
-#define CARD_ARGS "-M mac99 -vga none -device ppc-mac-gpu,vgamem_mb=8 "
+#define CARD_ARGS MAC99_G4 " -vga none -device ppc-mac-gpu,vgamem_mb=8 "
 
 /* Save the machine with a 37 x 41 cursor and hand back the stream. */
 static void save_state(const char *path, uint8_t **data, gsize *len)
@@ -127,7 +127,7 @@ static void test_snapshot_registers(void)
 static void test_vram_size(void)
 {
     g_autofree char *cmd = g_strdup_printf(
-        "%s -M mac99 -vga none -nodefaults -audio none -display none "
+        "%s " MAC99_G4 " -vga none -nodefaults -audio none -display none "
         "-device ppc-mac-gpu,vgamem_mb=100", getenv("QTEST_QEMU_BINARY"));
     g_autofree char *err_out = NULL;
     g_autoptr(GError) err = NULL;
@@ -148,7 +148,7 @@ static void test_vram_size(void)
 static void test_firmware_warning(void)
 {
     g_autofree char *cmd = g_strdup_printf(
-        "%s -M mac99 -vga none -nodefaults -audio none -display none "
+        "%s " MAC99_G4 " -vga none -nodefaults -audio none -display none "
         "-device ati-radeon-9700,vgamem_mb=8 "
         "-device ppc-mac-gpu,vgamem_mb=100", getenv("QTEST_QEMU_BINARY"));
     g_autofree char *err_out = NULL;

@@ -17,7 +17,7 @@
 
 static void test_timer_registers(void)
 {
-    QTestState *qts = qtest_init("-M mac99");
+    QTestState *qts = qtest_init(MAC99_G4);
     int i;
 
     map_macio(qts);

@@ -37,7 +37,7 @@ static void codec_write(QTestState *qts, int reg, uint32_t val)
 
 static QTestState *start(void)
 {
-    QTestState *qts = qtest_init("-M mac99 -audio none");
+    QTestState *qts = qtest_init(MAC99_G4 " -audio none");
 
     map_macio(qts);
     return qts;
@@ -75,7 +75,7 @@ static uint16_t tx_status(QTestState *qts)
  */
 static void check_odd_length(const char *audio)
 {
-    g_autofree char *args = g_strdup_printf("-M mac99 %s", audio);
+    g_autofree char *args = g_strdup_printf(MAC99_G4 " %s", audio);
     QTestState *qts = qtest_init(args);
     const uint16_t lengths[] = { 6, 2 };
 
@@ -200,7 +200,7 @@ static void test_no_backend(void)
 {
     const char *argv[] = {
         "/bin/sh", "-c",
-        "echo quit | exec \"$0\" -M mac99 -nodefaults -display none -S "
+        "echo quit | exec \"$0\" " MAC99_G4 " -nodefaults -display none -S "
         "-monitor stdio", getenv("QTEST_QEMU_BINARY"), NULL
     };
     g_autoptr(GError) err = NULL;
@@ -245,7 +245,7 @@ static void test_migrate(void)
     save_machine(qts, path);
     qtest_quit(qts);
 
-    qts = load_machine("-M mac99 -audio none", path);
+    qts = load_machine(MAC99_G4 " -audio none", path);
     g_assert_nonnull(qts);
     map_macio(qts);
     codec_write(qts, 7, 1 | 4 << 1);
@@ -275,7 +275,7 @@ static bool audible(uint32_t codec1)
 {
     g_autofree char *path = temp_file();
     g_autofree char *args = g_strdup_printf(
-        "-M mac99 -audiodev driver=wav,id=snd,path=%s "
+        MAC99_G4 " -audiodev driver=wav,id=snd,path=%s "
         "-global screamer.audiodev=snd", path);
     g_autofree char *data = NULL;
     QTestState *qts = qtest_init(args);

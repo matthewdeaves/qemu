@@ -11,6 +11,7 @@
 #include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "libqtest.h"
+#include "mac99-g4.h"
 
 #define UNIN_CFG_ADDR   0xf2800000u
 #define UNIN_CFG_DATA   0xf2c00000u
@@ -65,7 +66,7 @@ static inline void map_card(QTestState *qts)
 
 static inline QTestState *start(void)
 {
-    QTestState *qts = qtest_init("-M mac99 -vga none "
+    QTestState *qts = qtest_init(MAC99_G4 " -vga none "
                                  "-device ppc-mac-gpu,vgamem_mb=8");
 
     map_card(qts);

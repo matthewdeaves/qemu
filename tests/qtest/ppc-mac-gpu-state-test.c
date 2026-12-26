@@ -11,7 +11,7 @@
 #include "mac-state-qtest.h"
 #include "ppc-mac-gpu-qtest.h"
 
-#define CARD_ARGS "-M mac99 -vga none -device ati-radeon-9700,vgamem_mb=8"
+#define CARD_ARGS MAC99_G4 " -vga none -device ati-radeon-9700,vgamem_mb=8"
 
 #define PVS_INDEX       0x2200
 #define PVS_DATA        0x2208
@@ -133,7 +133,7 @@ static void set_gart_base(QTestState *qts, uint32_t val)
 
 static void test_gart_reset(void)
 {
-    QTestState *qts = qtest_init("-M mac99");
+    QTestState *qts = qtest_init(MAC99_G4);
 
     set_gart_base(qts, 0x00123000);
     g_assert_cmphex(gart_base(qts), ==, 0x00123000);
@@ -145,12 +145,12 @@ static void test_gart_reset(void)
 static void test_gart_migrate(void)
 {
     g_autofree char *path = temp_file();
-    QTestState *qts = qtest_init("-M mac99");
+    QTestState *qts = qtest_init(MAC99_G4);
 
     set_gart_base(qts, 0x00123000);
     save_machine(qts, path);
     qtest_quit(qts);
-    qts = load_machine("-M mac99", path);
+    qts = load_machine(MAC99_G4, path);
     g_assert_nonnull(qts);
     g_assert_cmphex(gart_base(qts), ==, 0x00123000);
     qtest_quit(qts);
@@ -263,7 +263,7 @@ static void test_ring_stage_migrate(void)
  * The AGP command register, on the bridge that has the AGP capability when it
  * is asked for.  It sits on the other bus, again as device 11.
  */
-#define AGP_CAP_ARGS    "-M mac99 -global uni-north-pci.agp-capable=on"
+#define AGP_CAP_ARGS    MAC99_G4 " -global uni-north-pci.agp-capable=on"
 #define AGP_COMMAND     (11 << 11 | 0x88)
 
 static uint32_t agp_command(QTestState *qts)
@@ -308,7 +308,7 @@ static void test_agp_command_migrate(void)
 /* The "trace" property takes the live switches and no other name. */
 static void test_trace(void)
 {
-    QTestState *qts = qtest_init("-M mac99 -vga none "
+    QTestState *qts = qtest_init(MAC99_G4 " -vga none "
                                  "-device ppc-mac-gpu,id=gpu0");
     const char *const refused[] = { "PPCMAC_DIAG", "PPCMAC_NONSENSE", "PATH" };
     QDict *r;
@@ -343,6 +343,42 @@ static void test_trace(void)
     qtest_quit(qts);
 }
 
+/* The U3 bridge's configuration space; the cycles are Uni-North's. */
+#define U3_CFG_ADDR     0xf0800000u
+#define U3_CFG_DATA     0xf0c00000u
+
+/*
+ * With a 970, qemu-system-ppc64's default, mac99 is a G5: the card and mac-io
+ * sit behind U3.  The other tests name a G4; this one takes the default and
+ * sees that both are found and that a register of the card answers.
+ */
+static void test_u3(void)
+{
+    QTestState *qts = qtest_init("-M mac99 -vga none "
+                                 "-device ati-radeon-9700,vgamem_mb=8");
+    bool card = false, macio = false;
+
+    for (int devfn = 0; devfn < 256; devfn += 8) {
+        uint32_t id;
+
+        le_writel(qts, U3_CFG_ADDR, 0x80000000u | devfn << 8);
+        id = le_readl(qts, U3_CFG_DATA);
+        macio |= id == 0x0022106bu;                 /* Apple KeyLargo */
+        if ((id & 0xffff) == 0x1002) {
+            le_writel(qts, U3_CFG_ADDR, 0x80000000u | devfn << 8 | 0x18);
+            le_writel(qts, U3_CFG_DATA, MMIO_BASE);             /* BAR 2 */
+            le_writel(qts, U3_CFG_ADDR, 0x80000000u | devfn << 8 | 0x04);
+            le_writel(qts, U3_CFG_DATA, 0x2);       /* memory space enable */
+            card = true;
+        }
+    }
+    g_assert_true(macio);
+    g_assert_true(card);
+    reg_write(qts, BIOS_0_SCRATCH, 0x12345678);
+    g_assert_cmphex(reg_read(qts, BIOS_0_SCRATCH), ==, 0x12345678);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -362,5 +398,8 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/state/ring-stage-migrate",
                    test_ring_stage_migrate);
     qtest_add_func("ppc-mac-gpu/state/trace", test_trace);
+    if (g_str_equal(qtest_get_arch(), "ppc64")) {
+        qtest_add_func("ppc-mac-gpu/state/u3", test_u3);
+    }
     return g_test_run();
 }
