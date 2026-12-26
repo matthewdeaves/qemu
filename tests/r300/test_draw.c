@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Assemble the first Quartz Extreme draw captured from Tiger. */
 #include <assert.h>
 #include <math.h>

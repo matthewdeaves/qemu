@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
 # All R300 tests, after a build of ppc-softmmu: run.sh [builddir]
 # The portable ones are meson tests (suite r300); the rest need Metal.
 set -e

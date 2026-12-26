@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Loaded into RAM by -device loader and entered at 1 MB (run.py). */
 ENTRY(_start)
 SECTIONS

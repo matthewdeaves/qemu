@@ -4,6 +4,8 @@
  * border colours, fog, logic ops, multiple render targets, depth from the
  * program (OMASK_W), polygon offset, RB3D discard-src-pixels and
  * multisampling.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #import <Metal/Metal.h>
 #include <math.h>

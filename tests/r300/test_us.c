@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Translate the Quartz Extreme fragment program captured from Tiger. */
 #include <stdio.h>
 #include <stdlib.h>

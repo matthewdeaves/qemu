@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Compile an MSL file with the runtime compiler, as QEMU will. */
 #import <Metal/Metal.h>
 #include <stdio.h>

@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Run the Quartz Extreme vertex program captured from Tiger 10.4.11. */
 #include <assert.h>
 #include <math.h>

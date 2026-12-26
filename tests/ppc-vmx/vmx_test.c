@@ -20,6 +20,8 @@
  *           the old helpers are the oracle.
  *
  * Built by run.py with clang --target=powerpc-unknown-none -maltivec.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #include <stdint.h>
 

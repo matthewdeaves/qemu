@@ -2,6 +2,8 @@
  * Render through the generated r300_fs_z with Metal, the way
  * metal_draw_r300 binds it, and check depth, stencil (incl. two-sided),
  * DEPTHENDIAN, Z16, culling and the Z-pass counter.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #import <Metal/Metal.h>
 #include <stdio.h>

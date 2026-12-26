@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Reset entry: MSR[VEC] and MSR[FP] on, stack in RAM, call main, spin. */
     .section .text.start, "ax"
     .globl _start

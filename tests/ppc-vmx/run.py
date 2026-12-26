@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Build vmx_test.c for a bare mac99, run it, report results.
 
 usage: run.py [--diff] [path/to/qemu-system-ppc]
