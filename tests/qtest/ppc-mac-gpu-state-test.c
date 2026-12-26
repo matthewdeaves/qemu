@@ -207,6 +207,103 @@ static uint32_t blit_without_header(QTestState *qts)
     return qtest_readl(qts, VRAM_BASE + BLT_DST + 8 * 4);
 }
 
+#define DP_GUI_MASTER   0x146c
+#define SRC_PO          0x1428
+#define DST_PO          0x142c
+/* the DST_HEIGHT_WIDTH door takes offsets and pitches on their own */
+#define DST_OFFSET      0x1404
+#define DST_PITCH       0x1408
+#define SRC_OFFSET      0x15ac
+#define SRC_PITCH       0x15b0
+#define SRC_Y_X         0x1434
+#define DST_Y_X         0x1438
+#define DST_H_W         0x143c
+#define DST_W_H         0x1598
+#define PO_MACRO_TILE   (1u << 30)
+#define GUARD           0xeeu
+/* both pitch/offsets from registers, source in memory, copy */
+#define GMC_COPY(dt)    (3u | (dt) << 8 | 2u << 24 | 0xccu << 16)
+
+enum { BY_HEIGHT_WIDTH, BY_WIDTH_HEIGHT, BY_PACKET };
+
+/* Copy w x 1 pixels from src to the start of dst, through one of three doors. */
+static void copy_row(QTestState *qts, int how, unsigned dt, uint32_t src,
+                     uint32_t dst, unsigned w)
+{
+    if (how == BY_PACKET) {
+        const uint32_t ib[] = {
+            PACKET3(0x9b, 6), GMC_COPY(dt), src, dst,
+            XY(0, 0), XY(0, 0), XY(w, 1),
+        };
+
+        submit_ib(qts, ib, ARRAY_SIZE(ib));
+        return;
+    }
+    reg_write(qts, DP_GUI_MASTER, GMC_COPY(dt));
+    reg_write(qts, SRC_PO, src);
+    reg_write(qts, DST_PO, dst);
+    reg_write(qts, SRC_OFFSET, (src & 0x3fffff) << 10);
+    reg_write(qts, SRC_PITCH, BLT_PITCH);
+    reg_write(qts, DST_OFFSET, (dst & 0x3fffff) << 10);
+    reg_write(qts, DST_PITCH, BLT_PITCH);
+    reg_write(qts, SRC_Y_X, 0);
+    reg_write(qts, DST_Y_X, 0);
+    if (how == BY_HEIGHT_WIDTH) {
+        reg_write(qts, DST_H_W, 1u << 16 | w);
+    } else {
+        reg_write(qts, DST_W_H, w << 16 | 1);
+    }
+}
+
+/*
+ * An 8 or 16 bpp copy writes the pixels of its rectangle and no byte more,
+ * from memory outside the card as much as into a tiled surface.
+ */
+static void test_blit_narrow(void)
+{
+    static const struct { unsigned dt, bpp; } depth[] = { { 2, 1 }, { 4, 2 } };
+    QTestState *qts = start();
+
+    ring_setup(qts);                    /* its page of memory is the source */
+    for (unsigned i = 0; i < 64; i++) {
+        qtest_writeb(qts, RING_PHYS + i, i + 1);
+    }
+    for (int how = BY_HEIGHT_WIDTH; how <= BY_PACKET; how++) {
+        for (int d = 0; d < 2; d++) {
+            unsigned n = 3 * depth[d].bpp;
+
+            for (unsigned i = 0; i < 16; i++) {
+                qtest_writeb(qts, VRAM_BASE + BLT_DST + i, GUARD);
+            }
+            copy_row(qts, how, depth[d].dt, PITCH_OFFSET(RING_GPU),
+                     PITCH_OFFSET(BLT_DST), 3);
+            for (unsigned i = 0; i < 16; i++) {
+                g_assert_cmphex(qtest_readb(qts, VRAM_BASE + BLT_DST + i), ==,
+                                i < n ? i + 1 : GUARD);
+            }
+        }
+    }
+
+    /* Into a tiled surface and out again: every pixel comes back. */
+    for (int d = 0; d < 2; d++) {
+        uint32_t tiled = PITCH_OFFSET(0x40000) | PO_MACRO_TILE;
+
+        for (unsigned i = 0; i < 64; i++) {
+            qtest_writeb(qts, VRAM_BASE + BLT_SRC + i, i + 1);
+            qtest_writeb(qts, VRAM_BASE + BLT_DST + i, 0);
+        }
+        copy_row(qts, BY_WIDTH_HEIGHT, depth[d].dt, PITCH_OFFSET(BLT_SRC),
+                 tiled, 16);
+        copy_row(qts, BY_WIDTH_HEIGHT, depth[d].dt, tiled,
+                 PITCH_OFFSET(BLT_DST), 16);
+        for (unsigned i = 0; i < 16 * depth[d].bpp; i++) {
+            g_assert_cmphex(qtest_readb(qts, VRAM_BASE + BLT_DST + i), ==,
+                            i + 1);
+        }
+    }
+    qtest_quit(qts);
+}
+
 static void test_blit_header_migrate(void)
 {
     g_autofree char *path = temp_file();
@@ -385,6 +482,7 @@ int main(int argc, char **argv)
     qtest_add_func("ppc-mac-gpu/state/card-migrate", test_card_migrate);
     qtest_add_func("ppc-mac-gpu/state/card-reset", test_card_reset);
     qtest_add_func("ppc-mac-gpu/state/vblank-migrate", test_vblank_migrate);
+    qtest_add_func("ppc-mac-gpu/state/blit-narrow", test_blit_narrow);
     qtest_add_func("ppc-mac-gpu/state/gart-reset", test_gart_reset);
     qtest_add_func("ppc-mac-gpu/state/gart-migrate", test_gart_migrate);
     qtest_add_func("ppc-mac-gpu/state/blit-header-migrate",

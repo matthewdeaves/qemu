@@ -4419,6 +4419,61 @@ static inline uint32_t mc_vram_read32(PPCMacGPUState *s, uint8_t *vram,
     return 0;
 }
 
+/* Where one byte of a surface lies in video memory, tiled or not. */
+static inline uint64_t mc_vram_byte(PPCMacGPUState *s, uint64_t linear_addr)
+{
+    uint32_t surf_base, surf_pitch;
+
+    if (mc_find_tiled_surface(s, linear_addr, &surf_base, &surf_pitch) < 0) {
+        return linear_addr;
+    }
+
+    uint64_t off = linear_addr - surf_base;
+    uint32_t y = (uint32_t)(off / surf_pitch);
+    uint32_t xb = (uint32_t)(off % surf_pitch);
+
+    return r200_macro_tile_addr(surf_base, surf_pitch, xb / 4, y, 4) + xb % 4;
+}
+
+/*
+ * One pixel of a copy.  At 8 and 16 bpp it is the first bpp bytes of
+ * "value" as it lies in host memory, and no byte beside it is touched.
+ */
+static inline uint32_t mc_vram_read_px(PPCMacGPUState *s, uint8_t *vram,
+                                       uint64_t linear_addr, uint32_t bpp)
+{
+    uint32_t value = 0;
+
+    if (bpp >= 4) {
+        return mc_vram_read32(s, vram, linear_addr);
+    }
+    for (uint32_t i = 0; i < bpp; i++) {
+        uint64_t at = mc_vram_byte(s, linear_addr + i);
+
+        if (at < s->vram_size) {
+            ((uint8_t *)&value)[i] = vram[at];
+        }
+    }
+    return value;
+}
+
+static inline void mc_vram_write_px(PPCMacGPUState *s, uint8_t *vram,
+                                    uint64_t linear_addr, uint32_t value,
+                                    uint32_t bpp)
+{
+    if (bpp >= 4) {
+        mc_vram_write32(s, vram, linear_addr, value);
+        return;
+    }
+    for (uint32_t i = 0; i < bpp; i++) {
+        uint64_t at = mc_vram_byte(s, linear_addr + i);
+
+        if (at < s->vram_size) {
+            vram[at] = ((const uint8_t *)&value)[i];
+        }
+    }
+}
+
 static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
 {
     /*
@@ -4750,7 +4805,7 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                     uint64_t dst_linear = (uint64_t)dst_offset +
                                           (uint64_t)(dst_y + row) * dst_pitch +
                                           (uint64_t)(dst_x + col) * bpp;
-                    mc_vram_write32(s, vram, dst_linear, pixel);
+                    mc_vram_write_px(s, vram, dst_linear, pixel, bpp);
                 }
             }
         } else {
@@ -4862,8 +4917,8 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
                     uint64_t dst_linear = (uint64_t)dst_offset +
                                           (uint64_t)(dst_y + row) * dst_pitch +
                                           (uint64_t)(dst_x + col) * bpp;
-                    uint32_t pixel = mc_vram_read32(s, vram, src_linear);
-                    mc_vram_write32(s, vram, dst_linear, pixel);
+                    uint32_t pixel = mc_vram_read_px(s, vram, src_linear, bpp);
+                    mc_vram_write_px(s, vram, dst_linear, pixel, bpp);
                 }
             }
         }
@@ -5311,11 +5366,13 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
                     uint64_t dst_linear = (uint64_t)dst_offset +
                         (uint64_t)(dst_y + row) * dst_pitch +
                         (uint64_t)(dst_x + col) * bpp;
-                    if (!vram_changed &&
-                        mc_vram_read32(s, vram, dst_linear) != pixel) {
-                        vram_changed = true;
+                    if (!vram_changed) {
+                        uint32_t was = mc_vram_read_px(s, vram, dst_linear,
+                                                       bpp);
+
+                        vram_changed = memcmp(&was, &pixel, MIN(bpp, 4)) != 0;
                     }
-                    mc_vram_write32(s, vram, dst_linear, pixel);
+                    mc_vram_write_px(s, vram, dst_linear, pixel, bpp);
                 }
             }
             if (page_map) {
@@ -5382,8 +5439,8 @@ static void ppc_mac_gpu_2d_blit_sep(PPCMacGPUState *s)
                             (uint64_t)(dst_y + row) * dst_pitch +
                             (uint64_t)(dst_x + col) * bpp;
                         /* MC handles tiling for both src and dst */
-                        uint32_t pixel = mc_vram_read32(s, vram, src_linear);
-                        mc_vram_write32(s, vram, dst_linear, pixel);
+                        uint32_t pixel = mc_vram_read_px(s, vram, src_linear, bpp);
+                        mc_vram_write_px(s, vram, dst_linear, pixel, bpp);
                     }
                 }
             }
@@ -8308,7 +8365,7 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                     uint64_t d_linear = (uint64_t)dst_offset +
                                         (uint64_t)(dst_y + row) * dst_pitch +
                                         (uint64_t)(dst_x + col) * bpp;
-                                    mc_vram_write32(s, vram, d_linear, pixel);
+                                    mc_vram_write_px(s, vram, d_linear, pixel, bpp);
                                 }
                             }
                         } else {
@@ -8353,8 +8410,8 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                                     uint64_t d_linear = (uint64_t)dst_offset +
                                         (uint64_t)(dst_y + row) * dst_pitch +
                                         (uint64_t)(dst_x + col) * bpp;
-                                    uint32_t pixel = mc_vram_read32(s, vram, s_linear);
-                                    mc_vram_write32(s, vram, d_linear, pixel);
+                                    uint32_t pixel = mc_vram_read_px(s, vram, s_linear, bpp);
+                                    mc_vram_write_px(s, vram, d_linear, pixel, bpp);
                                 }
                             }
                         }
