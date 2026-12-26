@@ -156,6 +156,7 @@ static void rendering_completeness(void)
           p.uniforms.tex_lod[0][2], p.uniforms.tex_lod[0][3]);
     CHECK(p.uniforms.tex_dim[0][3] == (R300_TEXF_SIGNED_X | R300_TEXF_GAMMA | R300_TEXF_POT_ROWS),
           "tex flags %x", p.uniforms.tex_dim[0][3]);
+    r300_draw_free(&p);
     /* A least mip level of 7 in a chain of 0 to 6 is level 6. */
     r300_state_write(&st, 0x4400, (2u << 9) | (2u << 11) | (2u << 13) | (7u << 17));
     d = immd_pkt(13, 4, quad4, &n);
