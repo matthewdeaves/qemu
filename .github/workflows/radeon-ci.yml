@@ -9,7 +9,7 @@ name: radeon-9700 CI
 
 on:
   push:
-    branches: [radeon-9700]
+    branches: [radeon-9700, "council-*"]
   pull_request:
     branches: [radeon-9700]
 
