@@ -1699,6 +1699,12 @@ static bool draw_core(const R300State *st, const R300Arrays *arr,
     set_uniforms(st, pkt);
     set_textures(st, pkt);
     set_depth(st, pkt);
+    /* the program puts depth after all its targets: none may be missing */
+    if (pkt->depth.attach && pkt->num_cb < r300_us_num_targets(st)) {
+        *err = "a colour target cannot be bound beside depth";
+        free(order);
+        return false;
+    }
 
     /* Vertex order */
     f.st = st;

@@ -2943,6 +2943,11 @@ static void r300_render(PPCMacGPUState *s, uint32_t opcode, const uint32_t *d,
         if (!r300_to_vram(s, &c->gpu_addr,
                           (uint64_t)c->pitch * c->bpp * pkt.rt_height * ns)) {
             r300_warn_once("render target B-D outside VRAM", NULL);
+            if (pkt.depth.attach) {
+                /* depth sits after all the program's targets */
+                r300_draw_free(&pkt);
+                return;
+            }
             pkt.num_cb = k;
             break;
         }
@@ -6007,6 +6012,18 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
         t->height = 1u << ((format >> 12) & 0xF);
         t->pitch  = t->width * bpp;
     }
+    /*
+     * The card's limit is 2048; the log2 fields can say 32768.  The backend
+     * reads whole rows (YUV in pairs of texels), so a pitch below a row
+     * would take it past the end of the texels.  DXT rows are block rows.
+     */
+    bool dxt = t->format == 12 || t->format == 14 || t->format == 15;
+    uint32_t row = (t->format == 10 || t->format == 11 ?
+                    (t->width + 1) & ~1u : t->width) * bpp;
+    if (t->width > 2048 || t->height > 2048 || (!dxt && t->pitch < row)) {
+        t->enabled = 0;
+        return;
+    }
     /* The swap only matters where byte order within a texel group does:
      * YUV 4:2:2 (the backend applies it).  VRAM already holds the CPU's
      * byte order, which is what 16/32-bit texel decoding expects. */
@@ -6041,8 +6058,10 @@ static void r200_decode_tex_unit(PPCMacGPUState *s, int n, R200TexUnit *t)
          * out of guest memory.  Level 0 only; the caller frees host_data.
          */
         uint64_t len = (uint64_t)t->pitch * t->height;
-        if (t->format == 12 || t->format == 14 || t->format == 15) {
-            len = (uint64_t)t->pitch * ((t->height + 3) / 4);
+        if (dxt) {
+            /* never less than the block rows the backend reads */
+            uint32_t blocks = (t->width + 3) / 4 * (t->format == 12 ? 8 : 16);
+            len = (uint64_t)MAX(t->pitch, blocks) * ((t->height + 3) / 4);
         }
         if (len == 0 || len > 16 * 1024 * 1024) {
             t->enabled = 0;
@@ -12359,6 +12378,8 @@ static void ppc_mac_gpu_reset(DeviceState *dev)
     PPCMacGPUState *s = PPC_MAC_GPU(dev);
 
     s->reset_gen++;
+    /* no batch may complete into the registers after they are cleared */
+    r200_flush_at(s, R200_WHY_TAG(R200_WHY_DISPLAY));
     memset(&s->regs, 0, sizeof(s->regs));
     s->hwc_w = s->hwc_h = s->hwc_idx = 0;
     s->cp.ring_stage_len = 0; /* a stale partial packet is not resumed */
@@ -13046,6 +13067,12 @@ static void ppc_mac_gpu_exit(PCIDevice *dev)
     PPCMacGPUState *s = PPC_MAC_GPU(dev);
 
     timer_del(&s->vblank_timer);
+    /* completion handlers hold s: let them run, then drop their bottom half */
+    r200_flush_at(s, R200_WHY_TAG(R200_WHY_DISPLAY));
+    if (r200_fence_bh) {
+        qemu_bh_delete(r200_fence_bh);
+        r200_fence_bh = NULL;
+    }
     g_free(s->shadow_buf);
     s->shadow_buf = NULL;
     g_free(s->draw_verts);

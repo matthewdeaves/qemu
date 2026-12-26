@@ -2,6 +2,8 @@
  * Draw assembly for the 3D features games need: depth/stencil state,
  * culling, and DRAW_INDX_2 with indices from memory (INDX_BUFFER).
  * Built on the first Quartz Extreme draw's state (qe_draw1_full.txt).
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
  */
 #undef NDEBUG
 #include <assert.h>
@@ -334,6 +336,21 @@ static void rendering_completeness(void)
     CHECK(p.msl && strstr(p.msl, "c2 [[color(2)]]") && strstr(p.msl, "z [[color(3)]]"),
           "MRT outputs missing");
     r300_draw_free(&p);
+    /*
+     * A target that cannot be bound, with a depth buffer: the program puts
+     * depth after all its targets, so fewer cannot be drawn.
+     */
+    uint32_t pitch_b = r300_reg(&st, 0x4E3C);
+    r300_state_write(&st, 0x4E3C, 0);
+    CHECK(r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err) &&
+          p.num_cb == 1, "no depth: draws the targets before, got %u", p.num_cb);
+    r300_draw_free(&p);
+    r300_state_write(&st, 0x4F00, 2);
+    CHECK(!r300_draw_build(&st, &none, 0x35, d, n, rd, NULL, &p, &err),
+          "depth with fewer targets than the program's was accepted");
+    r300_draw_free(&p);
+    r300_state_write(&st, 0x4F00, 0);
+    r300_state_write(&st, 0x4E3C, pitch_b);
     r300_state_write(&st, 0x4E00, 0);
 
     /* COLOR_ENDIAN 0 ARGB8888 targets are stored swapped (r300_cb_swap32) */

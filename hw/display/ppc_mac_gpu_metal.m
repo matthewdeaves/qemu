@@ -149,8 +149,11 @@ void ppc_mac_gpu_metal_free_vram(void *opaque)
 {
     MetalVRAMAlloc *alloc = opaque;
     if (alloc) {
-        alloc->vramBuffer = nil;
-        alloc->device = nil;
+        if (g_metal_vram_alloc == alloc) {
+            g_metal_vram_alloc = NULL;
+        }
+        [alloc->vramBuffer release];
+        [alloc->device release];
         g_free(alloc);
     }
 }
@@ -571,15 +574,18 @@ static bool metal_ensure_render_target(PPCMacGPUMetalState *st,
     if (!st->renderTarget) {
         qemu_log_mask(LOG_UNIMP, "ppc-mac-gpu-metal: failed to create render target %ux%u\n",
                       width, height);
+        [oldRT release];
         return false;
     }
 
     /* Shared output buffer for CPU readback */
+    [st->outputBuffer release];
     uint64_t buf_size = (uint64_t)width * height * 4;
     st->outputBuffer = [st->device newBufferWithLength:buf_size
                                     options:MTLResourceStorageModeShared];
     if (!st->outputBuffer) {
         qemu_log_mask(LOG_UNIMP, "ppc-mac-gpu-metal: failed to create output buffer\n");
+        [oldRT release];
         return false;
     }
 
@@ -611,6 +617,8 @@ static bool metal_ensure_render_target(PPCMacGPUMetalState *st,
         }
     }
 
+    /* a committed copy keeps what it reads alive */
+    [oldRT release];
     st->rt_width = width;
     st->rt_height = height;
     return true;
@@ -626,7 +634,8 @@ static id<MTLTexture> metal_texture_from_vram(PPCMacGPUMetalState *st,
                                                uint32_t pitch,
                                                uint32_t format)
 {
-    if (width == 0 || height == 0 || pitch == 0) {
+    if (width == 0 || height == 0 || pitch == 0 ||
+        width > 16384 || height > 16384) {
         return nil;
     }
 
@@ -685,6 +694,13 @@ static id<MTLTexture> metal_texture_from_vram(PPCMacGPUMetalState *st,
             }
         }
         break;
+    }
+
+    /* a pitch below the row: the last row ends past height * pitch */
+    if (pitch < width * bytes_per_pixel &&
+        offset + (uint64_t)(height - 1) * pitch +
+        (uint64_t)width * bytes_per_pixel > st->vram_size) {
+        return nil;
     }
 
     /* Create texture */
@@ -1245,16 +1261,28 @@ static void metal_fini(void *opaque)
         st->shadow_rts[i].valid = false;
     }
 
+    /* this file is not built with ARC: nil alone frees nothing */
     @autoreleasepool {
-        st->renderTarget = nil;
-        st->outputBuffer = nil;
-        st->pipelineState = nil;
-        st->pipelineStateNopBlend = nil;
-        st->samplerNearest = nil;
-        st->samplerBilinear = nil;
-        st->whiteDummyTexture = nil;
-        st->commandQueue = nil;
-        st->device = nil;
+        [st->renderTarget release];
+        [st->outputBuffer release];
+        [st->pipelineState release];
+        [st->pipelineStateNopBlend release];
+        for (int i = 0; i < st->blend_cache_count; i++) {
+            [st->blend_cache[i].pipeline release];
+        }
+        [st->samplerNearest release];
+        [st->samplerBilinear release];
+        [st->whiteDummyTexture release];
+        [st->shaderLibrary release];
+        [st->vertexDescriptor release];
+        [st->commandQueue release];
+        /* a borrowed device and VRAM belong to the VRAM allocation */
+        if (!st->vramBuffer) {
+            [st->device release];
+        }
+    }
+    if (g_frame_tracker == &st->frame_tracker) {
+        g_frame_tracker = NULL;
     }
 
     g_free(st);
@@ -2668,7 +2696,9 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
 
         /* Force a temporary RT at test size.
          * The actual draw will trigger a resize back to the correct size. */
+        [st->renderTarget release];
         st->renderTarget = nil;
+        [st->outputBuffer release];
         st->outputBuffer = nil;
         st->rt_width = 0;
         st->rt_height = 0;
@@ -2749,7 +2779,9 @@ static void metal_roundtrip_test(PPCMacGPUMetalState *st,
         memcpy(vram_ptr + TOFF, saved_vram, 64);
 
         /* Reset RT so the actual draw recreates it at the right size */
+        [st->renderTarget release];
         st->renderTarget = nil;
+        [st->outputBuffer release];
         st->outputBuffer = nil;
         st->rt_width = 0;
         st->rt_height = 0;
@@ -3179,6 +3211,28 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
      * path reads VRAM on the CPU or submits its separate render/blit buffer.
      * Waiting on the split fence in that buffer cannot order CPU accesses. */
     metal_flush_r200(st);
+
+    /*
+     * Inline vertices: the count and the stride are the guest's and may
+     * reach past the packet.  Read from a copy with zeroes after the data.
+     */
+    PPCMacGPU3DDrawCmd padded_cmd;
+    g_autofree uint32_t *padded = NULL;
+    if (cmd->opcode == R200_3D_DRAW_IMMD && cmd->vertex_data) {
+        uint32_t fmt_bytes = MAX(metal_calc_vertex_stride(state), 64u);
+        uint32_t stride = cmd->vb_stride ? cmd->vb_stride
+                                         : metal_calc_vertex_stride(state);
+        if (cmd->num_vertices > 65536 || stride > 1024) {
+            return -1;
+        }
+        size_t need = (size_t)cmd->num_vertices * MAX(stride, 8u) + fmt_bytes;
+        padded = g_malloc0(need + 4);
+        memcpy(padded, cmd->vertex_data,
+               MIN(need, (size_t)cmd->vertex_data_dwords * 4));
+        padded_cmd = *cmd;
+        padded_cmd.vertex_data = padded;
+        cmd = &padded_cmd;
+    }
 
     static int metal_draw_count = 0;
     int draw_num = metal_draw_count++;
@@ -3611,7 +3665,11 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                                     num_verts, stride, vertices,
                                     tex0_hw_enabled);
         } else if (cmd->opcode == R200_3D_DRAW_VBUF) {
-            if (cmd->vb_addr + (uint64_t)num_verts * cmd->vb_stride <= vram_size) {
+            /* the last vertex is read whole, whatever the stride says */
+            uint32_t span = MAX(cmd->vb_stride,
+                                metal_calc_vertex_stride(state));
+            if (cmd->vb_addr + (uint64_t)(num_verts - 1) * cmd->vb_stride +
+                span <= vram_size) {
                 const uint32_t *vb_data = (const uint32_t *)(vram_ptr + cmd->vb_addr);
                 metal_extract_vertices(state, vb_data, num_verts,
                                         cmd->vb_stride, vertices,
@@ -4515,19 +4573,19 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                     indices[q * 6 + 4] = base + 2;
                     indices[q * 6 + 5] = base + 3;
                 }
-                indexBuffer = [st->device
+                indexBuffer = [[st->device
                     newBufferWithBytes:indices
                                length:index_count * sizeof(uint16_t)
-                              options:MTLResourceStorageModeShared];
+                              options:MTLResourceStorageModeShared] autorelease];
                 g_free(indices);
                 use_indexed_draw = true;
             }
 
             /* Create vertex buffer */
-            id<MTLBuffer> vertexBuffer = [st->device
+            id<MTLBuffer> vertexBuffer = [[st->device
                 newBufferWithBytes:vertices
                            length:num_verts * sizeof(MetalVertex)
-                          options:MTLResourceStorageModeShared];
+                          options:MTLResourceStorageModeShared] autorelease];
             g_free(vertices);
             if (!vertexBuffer) return -1;
 
@@ -4660,7 +4718,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
 
                 /* Create sampler with correct filter + wrapping */
                 MTLSamplerDescriptor *sd =
-                    [[MTLSamplerDescriptor alloc] init];
+                    [[[MTLSamplerDescriptor alloc] init] autorelease];
                 sd.minFilter = (mag_filter == 1)
                     ? MTLSamplerMinMagFilterLinear
                     : MTLSamplerMinMagFilterNearest;
@@ -4668,7 +4726,7 @@ static int metal_draw_3d(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
                 sd.sAddressMode = s_mode;
                 sd.tAddressMode = t_mode;
                 id<MTLSamplerState> samp =
-                    [st->device newSamplerStateWithDescriptor:sd];
+                    [[st->device newSamplerStateWithDescriptor:sd] autorelease];
                 [encoder setFragmentSamplerState:samp atIndex:0];
 
                 /* Log wrapping mode for menu bar draws */
@@ -5180,7 +5238,9 @@ static void metal_mode_change(void *opaque, const PPCMacGPUScanout *new_mode)
 
     /* Invalidate render target so it gets recreated at new size */
     @autoreleasepool {
+        [st->renderTarget release];
         st->renderTarget = nil;
+        [st->outputBuffer release];
         st->outputBuffer = nil;
         st->rt_width = 0;
         st->rt_height = 0;
@@ -6378,6 +6438,11 @@ static id<MTLTexture> r200_view(PPCMacGPUMetalState *st, R200TexKey k,
         }
     }
 
+    /* Metal stops the process for a size of zero or past its limit */
+    if (!k.width || !k.height || k.width > 16384 || k.height > 16384) {
+        return nil;
+    }
+
     uint32_t width = k.width;
     if (!r200_view_fits(pf, k.pitch, &width, render_target)) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -6498,7 +6563,10 @@ static uint32_t r200_commit(void (*done)(void *, uint32_t), void *arg)
 static uint32_t metal_submit_r200(void *opaque,
                                   void (*done)(void *, uint32_t), void *arg)
 {
-    return r200_commit(done, arg);
+    /* called on vCPU threads, which have no pool of their own */
+    @autoreleasepool {
+        return r200_commit(done, arg);
+    }
 }
 
 static bool metal_flush_r200(void *opaque)
@@ -6507,10 +6575,13 @@ static bool metal_flush_r200(void *opaque)
         return false;
     }
     int64_t t0 = g_get_monotonic_time();
-    r200_commit(NULL, NULL);
-    [g_r200_inflight waitUntilCompleted];
-    if (g_r200_inflight.status == MTLCommandBufferStatusError) {
-        r200_metal_warn(32, "command buffer failed", 0, 0);
+    @autoreleasepool {
+        r200_commit(NULL, NULL);
+        /* also returns only after the completion handlers have run */
+        [g_r200_inflight waitUntilCompleted];
+        if (g_r200_inflight.status == MTLCommandBufferStatusError) {
+            r200_metal_warn(32, "command buffer failed", 0, 0);
+        }
     }
     [g_r200_inflight release];
     g_r200_inflight = nil;
@@ -6638,7 +6709,11 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
         return -1;
     }
     id<MTLDevice> dev = st->vramBuffer.device;
-    if (!r200_metal_setup(dev)) {
+    bool ready;
+    @autoreleasepool {
+        ready = r200_metal_setup(dev);
+    }
+    if (!ready) {
         return -1;
     }
     /* 16-bit colour targets (3/4/15) are handled below with an R16Uint
@@ -7100,9 +7175,12 @@ static int metal_draw_r200(void *opaque, uint8_t *vram_ptr, uint64_t vram_size,
             }
             id<MTLBuffer> one = [dev newBufferWithBytes:tmp length:vbytes
                                                 options:MTLResourceStorageModeShared];
+            g_free(tmp);
+            if (!one) {
+                return -1;
+            }
             [enc setVertexBuffer:one offset:0 atIndex:0];
             [one release];
-            g_free(tmp);
         }
         [enc setVertexBytes:&u length:sizeof(u) atIndex:1];
         [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
