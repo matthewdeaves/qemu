@@ -4540,6 +4540,56 @@ static inline void mc_vram_write_px(PPCMacGPUState *s, uint8_t *vram,
     }
 }
 
+/* The source page a blit out of system memory last read from. */
+typedef struct BlitSrc {
+    uint32_t page;              /* gpu_addr >> 12; UINT32_MAX: none yet */
+    hwaddr phys;
+    bool mapped;                /* the page translates */
+    bool held;                  /* and data[] is a copy of it */
+    uint8_t data[4096];
+} BlitSrc;
+
+/*
+ * The four bytes at gpu_addr, for a blit.  A table walk and a read for every
+ * pixel were most of such a copy, so both are done once a page.  False:
+ * gpu_addr translates nowhere.
+ */
+static bool blit_src_read(PPCMacGPUState *s, BlitSrc *c, uint32_t gpu_addr,
+                          int order, uint32_t *pixel)
+{
+    uint32_t at = gpu_addr & 0xFFF;
+    hwaddr phys;
+
+    /* a GART whose base is inside a page has its pages elsewhere */
+    if (s->regs.aic_lo_addr & 0xFFF) {
+        if (!ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_BLIT, order)) {
+            return false;
+        }
+        address_space_read(&address_space_memory, phys,
+                           MEMTXATTRS_UNSPECIFIED, pixel, 4);
+        return true;
+    }
+    if (gpu_addr >> 12 != c->page) {
+        c->page = gpu_addr >> 12;
+        c->mapped = ppc_mac_gpu_translate(s, gpu_addr & ~0xFFFu, &c->phys,
+                                          XK_BLIT, order);
+        c->held = c->mapped &&
+                  address_space_read(&address_space_memory, c->phys,
+                                     MEMTXATTRS_UNSPECIFIED, c->data,
+                                     sizeof(c->data)) == MEMTX_OK;
+    }
+    if (!c->mapped) {
+        return false;
+    }
+    if (c->held && at + 4 <= sizeof(c->data)) {
+        memcpy(pixel, c->data + at, 4);
+    } else {
+        address_space_read(&address_space_memory, c->phys + at,
+                           MEMTXATTRS_UNSPECIFIED, pixel, 4);
+    }
+    return true;
+}
+
 static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
 {
     /*
@@ -4850,20 +4900,20 @@ static void ppc_mac_gpu_2d_blit(PPCMacGPUState *s)
         if (src_is_gart) {
             /* Source is in GART-mapped system RAM (always linear).
              * Write to VRAM destination via MC helper (handles tiling). */
+            g_autofree BlitSrc *cache = g_new(BlitSrc, 1);
+
+            cache->page = UINT32_MAX;
             for (uint32_t row = 0; row < blit_h; row++) {
                 for (uint32_t col = 0; col < blit_w; col++) {
                     uint32_t gpu_addr = src_offset +
                                         (src_y + row) * src_pitch +
                                         (src_x + col) * bpp;
-                    hwaddr phys;
                     uint32_t pixel = 0;
 
-                    if (!ppc_mac_gpu_translate(s, gpu_addr, &phys, XK_BLIT,
-                                               XO_AIC_ONLY)) {
+                    if (!blit_src_read(s, cache, gpu_addr, XO_AIC_ONLY,
+                                       &pixel)) {
                         continue;   /* nothing read: nothing to write */
                     }
-                    address_space_read(&address_space_memory, phys,
-                                       MEMTXATTRS_UNSPECIFIED, &pixel, 4);
                     if (s->r300) {
                         pixel = r300_upload_word(pixel, bpp, s->r300_src_swap);
                     }
@@ -8421,19 +8471,17 @@ static uint32_t ppc_mac_gpu_pm4_dispatch(PPCMacGPUState *s,
                         if (bbm_src_gart || bbm_src_agp) {
                             /* Source in GART/AGP: read from system RAM,
                              * write to VRAM via MC helper. */
+                            g_autofree BlitSrc *cache = g_new(BlitSrc, 1);
+
+                            cache->page = UINT32_MAX;
                             for (uint32_t row = 0; row < blit_h; row++) {
                                 for (uint32_t col = 0; col < blit_w; col++) {
                                     uint32_t gpu_addr = src_offset +
                                         (src_y + row) * src_pitch +
                                         (src_x + col) * bpp;
-                                    hwaddr phys;
                                     uint32_t pixel = 0;
-                                    if (ppc_mac_gpu_translate(s, gpu_addr, &phys,
-                                                              XK_BLIT, XO_AGP_FIRST)) {
-                                        address_space_read(
-                                            &address_space_memory, phys,
-                                            MEMTXATTRS_UNSPECIFIED,
-                                            &pixel, 4);
+                                    if (blit_src_read(s, cache, gpu_addr,
+                                                      XO_AGP_FIRST, &pixel)) {
                                         if (s->r300) {
                                             /* Same byte order as register-driven uploads. */
                                             pixel = r300_upload_word(

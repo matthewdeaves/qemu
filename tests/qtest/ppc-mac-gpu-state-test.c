@@ -476,6 +476,51 @@ static void test_u3(void)
     qtest_quit(qts);
 }
 
+/*
+ * A blit out of system memory, over GART pages that are nowhere near one
+ * another and one that is missing.
+ */
+static void test_blit_gart(void)
+{
+    static const uint32_t at[4] = { 0x300000, 0x200000, 0, 0x280000 };
+    QTestState *qts = start();
+    const uint32_t dst = 1 * MiB, pitch = 2048;
+    uint8_t want[4096], got[4096];
+
+    for (unsigned n = 0; n < 4; n++) {
+        qtest_writel(qts, GART_TABLE + 4 * n,
+                     at[n] ? bswap32(at[n] | 1) : 0);
+        for (unsigned i = 0; at[n] && i < 4096; i += 4) {
+            qtest_writel(qts, at[n] + i, n << 24 | i);
+        }
+    }
+    reg_write(qts, AIC_PT_BASE, GART_TABLE);
+    reg_write(qts, AIC_LO_ADDR, RING_GPU);
+    reg_write(qts, AIC_HI_ADDR, RING_GPU + 0x3fff);
+    reg_write(qts, AIC_CTRL, 1);
+    qtest_memset(qts, VRAM_BASE + dst, 0x5a, 4 * 4096);
+
+    /* 512 x 8 pixels of 32 bits: the four pages */
+    reg_write(qts, 0x1428, (pitch / 64) << 22 | RING_GPU >> 10);
+    reg_write(qts, 0x142c, (pitch / 64) << 22 | dst >> 10);
+    reg_write(qts, 0x1434, 0);                  /* SRC_Y_X */
+    reg_write(qts, 0x1438, 0);                  /* DST_Y_X */
+    reg_write(qts, 0x16c0, 3);                  /* DP_CNTL */
+    reg_write(qts, 0x146c, 0xccu << 16 | 2u << 24 | 6 << 8 | 3);
+    reg_write(qts, 0x1598, 512 << 16 | 8);
+
+    for (unsigned n = 0; n < 4; n++) {
+        if (at[n]) {
+            qtest_memread(qts, at[n], want, sizeof(want));
+        } else {
+            memset(want, 0x5a, sizeof(want));
+        }
+        qtest_memread(qts, VRAM_BASE + dst + 4096 * n, got, sizeof(got));
+        g_assert_cmpmem(got, sizeof(got), want, sizeof(want));
+    }
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -499,5 +544,6 @@ int main(int argc, char **argv)
     if (g_str_equal(qtest_get_arch(), "ppc64")) {
         qtest_add_func("ppc-mac-gpu/state/u3", test_u3);
     }
+    qtest_add_func("ppc-mac-gpu/state/blit-gart", test_blit_gart);
     return g_test_run();
 }
